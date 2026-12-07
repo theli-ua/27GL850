@@ -49,7 +49,7 @@ ddcutil --bus=9 getvcp 60
 
 ### Stock Firmware Bug: `setvcp 60` Is Miswired to Aspect Ratio (`FUN_00296833`)
 Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0x60` (`0x00297412`) calls `FUN_00296833(SL)`, which **changes Aspect Ratio, not Input Source**:
-- Values `0..4` are remapped (`0->4, 1->0, 2->1, 3->2, 4->3`) and written via `FUN_002934df(0, mode)` / `FUN_0029d3f4(0, mode)` (gated on `FUN_002a3dd6() == 0`, factory lock `iVar1 + 0x295 != 1`, and 1ms MBR `FUN_0029459f(4)`).
+- Values `0..4` are remapped (`0->4, 1->0, 2->1, 3->2, 4->3`) and written via `FUN_002934df(0, mode)` / `FUN_0028ec1f(0, mode, ...)` (gated on `FUN_002a3dd6() == 0`, factory lock `iVar1 + 0x295 != 1`, and Adaptive-Sync/FreeSync `FUN_0029459f(4)`).
 - Any value `>= 5`—including `0x0f` (`15`), `0x11` (`17`), and `0x12` (`18`)—**fails `if (param_1 < 5)` and is silently ignored**.
 
 > [!IMPORTANT]
@@ -71,7 +71,7 @@ Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0
 | `0x1A` | **Blue Gain** | `0` – `100` | `ddcutil setvcp 1A 50` | Same handler as `0x16`. |
 | `0x69` | **Color Temp (Kelvin)** | `16-bit` (e.g. `0x1964` = `6500` K) | `ddcutil --permit-unknown-feature setvcp 69 0x1964` | Dispatches OSD message `0x80` (`sub=8` -> `FUN_00296d8a`). Step table in `FUN_0029759e` spans `4000K..10000K`. Requires `--permit-unknown-feature` (`0x69` is `< 0xE0` and non-standard in MCCS). |
 | `0x62` | **Headphone/Audio Volume** | `0` – `100` | `ddcutil setvcp 62 40` | `FUN_00296a2a`, triggers OSD bar update (`msg 0x80`, `sub=1` -> volume/OSD). |
-| `0x8D` | **Audio Mute** | `1` = Mute, `2` = Unmute (`0` toggles) | `ddcutil setvcp 8D 2` | `FUN_002969d6`. |
+| `0x8D` | **Audio Mute** | `1` = Mute, `2` = Unmute (`0` re-applies current mute state & shows audio OSD bar) | `ddcutil setvcp 8D 2` | `FUN_002969d6`. |
 | `0xD6` | **Power Mode (DPMS)** | `0x01` = On, `0x04` = Standby/Off (`0x05` is ignored by firmware) | `ddcutil setvcp D6 0x04` | `FUN_002969b7` (`case 0xD6` at `0x002972fa`; `0x05` returns early). |
 
 ### Resets (`0x04`, `0x05`, `0x08`)
@@ -84,12 +84,12 @@ Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0
 | :--- | :--- | :--- |
 | `0xAC` | Horizontal Frequency (`Hz`) | Returns `u32` scaled by `100` (`FUN_002a3560() * 100`). |
 | `0xAE` | Vertical Refresh Rate (`0.01 Hz`) | Returns `FUN_002a3560() * 10` (e.g. `14400` for 144 Hz). |
-| `0xB2` | Flat Panel Sub-pixel Layout | Fixed `3` (`RGB`). |
+| `0xB2` | Flat Panel Sub-pixel Layout | Advertised in `capabilities` but unimplemented in `FUN_0029759e` (returns unsupported). |
 | `0xB6` | Display Technology | Fixed `3` (`LCD TFT`). |
-| `0xC0` | Display Usage Time | Returns backlight/panel hours (`FUN_0028c38a`). |
+| `0xC0` | Display Usage Time | Returns 16-bit backlight/panel hours (`*(uint16_t *)FUN_00293361()`). |
 | `0xC6` | Application Enable Key | Returns `0x0068`. |
-| `0xC8` | Display Controller Type | Returns `FUN_0028c3ba` / `FUN_0029759e`. |
-| `0xC9` | Display Firmware Level | `0x0303` (`V3.3` in `FUN_0029759e` / `0x0201`). |
+| `0xC8` | Display Controller Type | Returns `FUN_0028c38a()` (MStar controller ID). |
+| `0xC9` | Display Firmware Level | Fixed `0x0303` (`V3.3`). |
 | `0xDF` | VCP Version | `0x0201` (`2.1`). |
 
 ---
@@ -142,7 +142,7 @@ ddcutil --bus=9 --permit-unknown-feature setvcp 15 0x2d
 | `0xF6` | **Response Time (Overdrive)** | `0` = Off, `1` = Normal, `2` = Fast, `3` = Faster *(note firmware remaps `1 <-> 3` internally via `FUN_00296625` before writing `FUN_0029d50e`)*. | `FUN_00296625` |
 | `0xF7` | **Adaptive-Sync / FreeSync** | `0` = Off, `1` = Basic, `2` = Extended (`3` accepted when `FUN_00288305() != 0`, remapped to `1`). Automatically disables 1ms MBR (`slot 6`) if enabled. | `FUN_00296567` |
 | `0xF8` | **Black Stabilizer** | `0` – `20` (firmware scales `val * 5` -> `0..100` in steps of 5). Only active in supported Gamer/FPS/RTS modes. | `FUN_002964bc` |
-| `0xFA` | **1ms Motion Blur Reduction** | `0` / `1` (`param ^ 2` bit scan). Requires FreeSync Off (`slot 4 == 0`) and specific refresh-rate windows (100/120/144 Hz). Disables FreeSync when enabled. | `FUN_002963a9` |
+| `0xFA` | **1ms Motion Blur Reduction** | `2` = Off, `1` = On (read via `FUN_0029635d` returns `1` = On, `2` = Off; write `FUN_002963a9` uses `param ^ 2`, so **`0` enables MBR rather than disabling it**). Requires FreeSync Off (`slot 4 == 0`) and specific refresh-rate windows (100/120/144 Hz). | `FUN_002963a9` |
 
 ```bash
 # Examples:
@@ -184,11 +184,12 @@ When `SH = 0x04`, the firmware posts message `0x10` into the OSD window stack (`
 - `0x5B` (`0x045B`): Dismiss/exit (`FUN_002af4d3()`)
 
 **Stock Firmware Input-Switching Workaround (`VCP 0xF0` Quick-Select):**
-Because `FUN_002c2f14` initializes the Quick Input menu highlight to the current port (`FUN_002a724e(0, ...)` -> `0`: HDMI-1, `1`: HDMI-2, `2`: DP-1) and `FUN_002c308a` wraps cleanly in both directions (`0x0406` forward, `0x0407` backward), you can switch from `getvcp 60` (`cur`) to any target input on stock firmware:
+Because `FUN_002971e3` explicitly skips auto-closing an open OSD for `VCP 0xF0` (`sVar6 != -0x10`), send `0x0000` (Close OSD) first so `0x040B` always enters the Quick Input menu cleanly. `FUN_002c2f14` initializes the highlight to the current port (`FUN_002a724e(0, ...)` -> `0`: HDMI-1, `1`: HDMI-2, `2`: DP-1) and `FUN_002c308a` wraps cleanly in both directions (`0x0406` forward, `0x0407` backward), letting you switch from `getvcp 60` (`cur`) to any target input on stock firmware:
 
 ```bash
 # Example: switch from DP-1 (port 2) to HDMI-1 (port 0) — 1 step forward (wraps 2 -> 0)
-ddcutil --bus=9 --noverify setvcp F0 0x040B   # Open Input Select (closes any open OSD first)
+ddcutil --bus=9 --noverify setvcp F0 0x0000   # Close any open OSD first (0xF0 does not auto-close OSD)
+ddcutil --bus=9 --noverify setvcp F0 0x040B   # Open Input Select menu
 ddcutil --bus=9 --noverify setvcp F0 0x0406   # Next input (wraps DP-1 -> HDMI-1)
 ddcutil --bus=9 --noverify setvcp F0 0x0444   # Confirm and switch
 ```
@@ -218,7 +219,7 @@ When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose 
 
 | Subcmd | Purpose | Details |
 | :--- | :--- | :--- |
-| `0x10` / `0x12` | Set Contrast / Brightness (`FUN_00299560`) | `0..100` |
+| `0x10` / `0x12` | Set Brightness (`FUN_00299560`) | Both `0x10` and `0x12` fall through to `FUN_00299560(SL)` (clamped `0..100`, writes backlight/slot `0`) |
 | `0x16/0x18/0x1A` | Set RGB Gain (`FUN_00299973`) | — |
 | `0x40..0x43` | Audio / Volume / Mute | Read/write |
 | `0x68` | Jump directly to OSD page `0x00..0x12` | Lookup table at `0x003fb2e0` (`f_002a5607`) |
@@ -228,7 +229,7 @@ When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose 
 | `0xE3` | Read power/lock status | Replies `[0x85, status, 0, 0, 0]` (live-verified on active DP-1) |
 | `0xE4` | Save calibration / picture state | Dispatches `msg 0x60` (`0xE4`) |
 | `0xE5/0xE6/0xE7` (via VCP `0xE6/0xE7`) | 3D LUT / 1D Gamma upload | `FUN_00298cd0` / `FUN_00298eae` (hardware calibration) |
-| `0xF0` | **Factory Reset** (`FUN_002958b8()`) | Dispatches `msg 0x60` (`0xF0`) — avoid sending accidentally! |
+| `0xF0` | **Factory Reset** (`FUN_002991cc`) | Triggers when `SL == 0` (dispatches `msg 0x60`, `0xF0` -> `FUN_002958b8()`) — avoid sending accidentally! |
 | `0xF4` | **Switch Active Input** (**Blocked on stock**) | Calls `FUN_00299470(SL, SH, 0xf4, &buf)` (`0x90`->`0` HDMI-1, `0x91`->`1` HDMI-2, `0xd0`->`2` DP-1 via `FUN_00299079`), queuing `msg 0x60` -> `FUN_002a6f57` -> `FUN_002a8001`. **Returns early on stock `27GL850_GN88A`** because model ID `14` (`0x0e` from `FUN_00287758`) is not in bitmask `0x003dbffe`. *(Note: unlike `27GP850` V3.06 `FUN_002b7c5a`, `27GL850_GN88A` `0x002a5607` does **not** have the stack-overwrite bug.)* |
 | `0xF8` | Read factory SPI flash block | Reads `0x50` bytes from `GD25Q128C` at `0x3fe000 + offset` |
 | `0xB2` | Full-white burn-in/test pattern | `SL != 0` sets brightness 100 + white screen for 5s |

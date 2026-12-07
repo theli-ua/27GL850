@@ -79,7 +79,7 @@ def validate_stock_image(fw: bytes) -> None:
             f"Refusing to patch mismatched monitor model: {model_raw!r} != {EXPECTED_MODEL_NAME!r}"
         )
 
-    ap_start, dram_base, _, ap_end = struct.unpack_from("<4I", fw, 0x11000)
+    ap_start, dram_base, dram_end, ap_end = struct.unpack_from("<4I", fw, 0x11000)
     merge_end = struct.unpack_from("<I", fw, 0x11020)[0]
     if ap_start != EXPECTED_AP_START or dram_base != DRAM_BASE or merge_end != EXPECTED_MERGE_END:
         raise ValueError(
@@ -87,6 +87,14 @@ def validate_stock_image(fw: bytes) -> None:
         )
     if not (ap_start + AP_HDR_LEN < ap_end <= BIN_PKG_START):
         raise ValueError(f"Invalid AP bounds: ap_start={ap_start:#x}, ap_end={ap_end:#x}")
+    ap_len = ap_end - ap_start
+    if dram_end != dram_base + ap_len:
+        raise ValueError(f"Chunk table dram_end mismatch: {dram_end:#x} != {dram_base + ap_len:#x}")
+    if fw[ap_start + 0x1147 : ap_start + 0x114A] != b"\xbe\xad\xde":
+        raise ValueError("Missing MStar compression magic 0xDEADBE at 0x321c7")
+    img_ap_len = struct.unpack_from("<I", fw, ap_start + 0x114A)[0]
+    if img_ap_len != ap_len:
+        raise ValueError(f"MS_IMG_INFO compressed length mismatch: {img_ap_len:#x} != {ap_len:#x}")
 
     orig_ap_crc = struct.unpack_from("<I", fw, 0x11014)[0]
     if crc32_msb(fw[ap_start:ap_end], 0) != orig_ap_crc:
@@ -376,10 +384,21 @@ def main() -> None:
 
     if args.region_dir:
         os.makedirs(args.region_dir, exist_ok=True)
+        layout_path = os.path.join(args.region_dir, "flash_patch.layout")
+        region_targets = [layout_path] + [
+            os.path.join(args.region_dir, name)
+            for idx in range(len(ranges))
+            for name in (f"patch{idx}.bin", f"stock_patch{idx}.bin")
+        ]
+        for target in region_targets:
+            if os.path.realpath(target) == in_real:
+                raise SystemExit(f"Refusing to overwrite input_fw inside --region-dir: {target}")
         for existing in os.listdir(args.region_dir):
             if (existing.startswith("patch") or existing.startswith("stock_patch")) and existing.endswith(".bin"):
-                os.remove(os.path.join(args.region_dir, existing))
-        layout_path = os.path.join(args.region_dir, "flash_patch.layout")
+                existing_path = os.path.join(args.region_dir, existing)
+                if os.path.realpath(existing_path) == in_real:
+                    raise SystemExit(f"Refusing to delete input_fw inside --region-dir: {existing_path}")
+                os.remove(existing_path)
         with open(layout_path, "w", encoding="ascii") as lf:
             for idx, (s, e) in enumerate(ranges):
                 lf.write(f"{s:06x}:{e:06x} patch{idx}\n")

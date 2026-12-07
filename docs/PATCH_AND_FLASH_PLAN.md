@@ -84,7 +84,7 @@ AEON assembly placed at `0x00203800` (32 bytes):
 
 ## 3. Repacking & Dry-Run Verification
 
-Run [scripts/patch_and_repack.py](../scripts/patch_and_repack.py) on your verified stock dump:
+Run [scripts/patch_and_repack.py](../scripts/patch_and_repack.py) from the **repository root** (if you ran `cd dump` during dumping, run `cd ..` first) on your verified stock dump:
 
 ```bash
 python3 scripts/patch_and_repack.py \
@@ -234,6 +234,7 @@ Crucially:
      ```bash
      ddcutil --bus=9 getvcp 60                     # Should now return 0x11 or 0x12 instead of timing out!
      # Base FUN_002ac721-only patch: switch via VCP 0xF0 Quick-Select (e.g. HDMI-1 -> DP-1 = 1 step up)
+     ddcutil --bus=9 --noverify setvcp F0 0x0000   # Close any open OSD first
      ddcutil --bus=9 --noverify setvcp F0 0x040B
      ddcutil --bus=9 --noverify setvcp F0 0x0407
      ddcutil --bus=9 --noverify setvcp F0 0x0444
