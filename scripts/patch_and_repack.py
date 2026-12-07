@@ -5,8 +5,8 @@ they are not the currently selected display source.
 """
 
 import argparse
+import hashlib
 import os
-import shutil
 import struct
 import subprocess
 import tempfile
@@ -17,9 +17,20 @@ AP_HDR_LEN = 0x3800
 EXPECTED_AP_START = 0x00031080
 EXPECTED_MERGE_END = 0x001E36B0
 BIN_PKG_START = 0x001A0000
+MS_IMG_INFO_OFF = 0x00032180
+EXPECTED_IMG_MAGIC = 0x55AA5678
+EXPECTED_MODEL_NAME = b"27GL850_GN88A"
+EXPECTED_CODATAG_OFF = 0x00010000
 
 PATCH_CALLSITE = 0x002AC764
 EXPECTED_ORIG_CALL = bytes.fromhex("e7fb8208")  # bg.jal 0x00288868
+EXPECTED_NEXT_CALL = bytes.fromhex("e7fd2fe6")  # bg.jal 0x00295f5b
+ORIG_HELPER_ADDR = 0x00288868
+EXPECTED_ORIG_HELPER = bytes.fromhex("98648529")  # bt.movi r3, 4; bt.jr r9
+MODEL_ENUM_ADDR = 0x003E4204
+MODEL_IDX_ADDR = 0x003E420C
+EXPECTED_MODEL_ENUM = 14
+EXPECTED_MODEL_IDX = 7
 CAVE_ADDR = 0x00203800
 POLL_FN = 0x00295F5B
 
@@ -47,6 +58,43 @@ def encode_bg_jal(pc: int, target: int) -> bytes:
     return struct.pack(">I", val)
 
 
+def validate_stock_image(fw: bytes) -> None:
+    """Refuse to patch unless flash headers, revision markers, and CRCs match 27GL850_GN88A V3.3."""
+    if len(fw) < EXPECTED_MERGE_END + 4:
+        raise ValueError(f"Input image too small ({len(fw):#x} bytes); need >= {EXPECTED_MERGE_END + 4:#x}")
+
+    codatag = fw[EXPECTED_CODATAG_OFF]
+    if codatag != 0x00:
+        raise ValueError(
+            f"Unexpected CodaTag at 0x{EXPECTED_CODATAG_OFF:06x}: 0x{codatag:02x} (expected 0x00 primary slot)"
+        )
+
+    img_magic = struct.unpack_from("<I", fw, MS_IMG_INFO_OFF)[0]
+    if img_magic != EXPECTED_IMG_MAGIC:
+        raise ValueError(f"Unexpected MS_IMG_INFO magic: 0x{img_magic:08x} != 0x{EXPECTED_IMG_MAGIC:08x}")
+
+    model_raw = fw[MS_IMG_INFO_OFF + 0x1E : MS_IMG_INFO_OFF + 0x32].split(b"\x00", 1)[0]
+    if model_raw != EXPECTED_MODEL_NAME:
+        raise ValueError(
+            f"Refusing to patch mismatched monitor model: {model_raw!r} != {EXPECTED_MODEL_NAME!r}"
+        )
+
+    ap_start, dram_base, _, ap_end = struct.unpack_from("<4I", fw, 0x11000)
+    merge_end = struct.unpack_from("<I", fw, 0x11020)[0]
+    if ap_start != EXPECTED_AP_START or dram_base != DRAM_BASE or merge_end != EXPECTED_MERGE_END:
+        raise ValueError(
+            f"Unexpected chunk table: ap_start={ap_start:#x}, dram_base={dram_base:#x}, merge_end={merge_end:#x}"
+        )
+    if not (ap_start + AP_HDR_LEN < ap_end <= BIN_PKG_START):
+        raise ValueError(f"Invalid AP bounds: ap_start={ap_start:#x}, ap_end={ap_end:#x}")
+
+    orig_ap_crc = struct.unpack_from("<I", fw, 0x11014)[0]
+    if crc32_msb(fw[ap_start:ap_end], 0) != orig_ap_crc:
+        raise ValueError("Stock AP CRC32 verification failed — refusing to patch")
+    if crc32_msb(fw[: merge_end + 4], 0) != 0:
+        raise ValueError("Stock full-image CRC32 verification failed — refusing to patch")
+
+
 def decompress_main(fw: bytes) -> bytearray:
     """Reconstruct MAIN_00031080.bin directly from flash image."""
     ap_start, dram_base, _, ap_end = struct.unpack_from("<4I", fw, 0x11000)
@@ -59,6 +107,8 @@ def decompress_main(fw: bytes) -> bytearray:
     expected_uncomp_len = struct.unpack_from("<I", fw, ap_end - 6)[0]
     dec = zlib.decompressobj(wbits=-15)
     body = dec.decompress(fw[ap_start + AP_HDR_LEN : ap_end - 6]) + dec.flush()
+    if not dec.eof or dec.unused_data:
+        raise ValueError(f"Raw DEFLATE stream did not terminate cleanly (eof={dec.eof}, trailing={len(dec.unused_data)})")
     if len(body) != expected_uncomp_len:
         raise ValueError(
             f"Decompressed body length mismatch: got {len(body):#x}, expected {expected_uncomp_len:#x}"
@@ -68,11 +118,31 @@ def decompress_main(fw: bytes) -> bytearray:
 
 def apply_allports_patch(main_bin: bytearray) -> None:
     """Patch FUN_002ac721 callsite and install 32-byte all-ports polling stub at 0x00203800."""
+    model_enum = struct.unpack_from("<I", main_bin, MODEL_ENUM_ADDR - DRAM_BASE)[0] & 0x7F
+    model_idx = struct.unpack_from("<I", main_bin, MODEL_IDX_ADDR - DRAM_BASE)[0] & 0xF
+    if model_enum != EXPECTED_MODEL_ENUM or model_idx != EXPECTED_MODEL_IDX:
+        raise ValueError(
+            f"Unexpected board/port config in MAIN image: model_enum={model_enum} (want {EXPECTED_MODEL_ENUM}), "
+            f"model_idx={model_idx} (want {EXPECTED_MODEL_IDX})"
+        )
+
+    helper_off = ORIG_HELPER_ADDR - DRAM_BASE
+    helper_ins = bytes(main_bin[helper_off : helper_off + 4])
+    if helper_ins != EXPECTED_ORIG_HELPER:
+        raise ValueError(
+            f"Unexpected FUN_00288868 body at {ORIG_HELPER_ADDR:#x}: {helper_ins.hex()} != {EXPECTED_ORIG_HELPER.hex()}"
+        )
+
     call_off = PATCH_CALLSITE - DRAM_BASE
     orig_ins = bytes(main_bin[call_off : call_off + 4])
+    next_ins = bytes(main_bin[call_off + 4 : call_off + 8])
     if orig_ins != EXPECTED_ORIG_CALL:
         raise ValueError(
             f"Unexpected instruction at {PATCH_CALLSITE:#x}: {orig_ins.hex()} != {EXPECTED_ORIG_CALL.hex()}"
+        )
+    if next_ins != EXPECTED_NEXT_CALL:
+        raise ValueError(
+            f"Unexpected following instruction at {PATCH_CALLSITE + 4:#x}: {next_ins.hex()} != {EXPECTED_NEXT_CALL.hex()}"
         )
 
     cave_off = CAVE_ADDR - DRAM_BASE
@@ -84,15 +154,15 @@ def apply_allports_patch(main_bin: bytearray) -> None:
     # Cave at 0x00203800:
     #   bt.addi r1, -0x4       [9c 3c]
     #   bn.sw   0x0(r1), r9    [0d 21 00]
-    #   bt.movi r3, 0          [98 60]
+    #   bt.movi r3, 0          [98 60]  ; ch 0 = DP-1
     #   bg.jal  0x00295f5b
-    #   bt.movi r3, 1          [98 61]
+    #   bt.movi r3, 1          [98 61]  ; ch 1 = HDMI-1
     #   bg.jal  0x00295f5b
-    #   bt.movi r3, 2          [98 62]
+    #   bt.movi r3, 2          [98 62]  ; ch 2 = HDMI-2
     #   bg.jal  0x00295f5b
     #   bn.lwz  r9, 0x0(r1)    [0d 21 02]
     #   bt.addi r1, 0x4        [9c 24]
-    #   bt.movi r3, 4          [98 64]
+    #   bt.movi r3, 4          [98 64]  ; preserve original return value 4 for 0x002ac768
     #   bt.jr   r9             [85 29]
     code = bytearray()
     code += bytes.fromhex("9c3c")
@@ -171,6 +241,7 @@ def simulate_bootloader_checks(fw: bytes, expected_main: bytes) -> None:
     uncomp_size = struct.unpack_from("<I", fw, ap_end - 6)[0]
     dec = zlib.decompressobj(wbits=-15)
     body = dec.decompress(fw[ap_start + AP_HDR_LEN : ap_end - 6]) + dec.flush()
+    assert dec.eof and not dec.unused_data, "Repacked DEFLATE stream did not terminate cleanly"
     assert len(body) == uncomp_size
     assert body == expected_main[AP_HDR_LEN:], "Inflated DRAM image mismatch"
 
@@ -210,15 +281,10 @@ def main() -> None:
     with open(args.input_fw, "rb") as f:
         orig_fw = f.read()
 
-    if len(orig_fw) < 0x1E36B4:
-        raise SystemExit(f"Input image too small ({len(orig_fw):#x} bytes); need >= 0x1e36b4 bytes")
-
-    ap_start, _, _, ap_end = struct.unpack_from("<4I", orig_fw, 0x11000)
-    orig_ap_crc = struct.unpack_from("<I", orig_fw, 0x11014)[0]
-    if crc32_msb(orig_fw[ap_start:ap_end], 0) != orig_ap_crc:
-        raise SystemExit("Stock AP CRC32 verification failed — refusing to patch")
-    if crc32_msb(orig_fw[:0x1E36B4], 0) != 0:
-        raise SystemExit("Stock full-image CRC32 verification failed — refusing to patch")
+    try:
+        validate_stock_image(orig_fw)
+    except ValueError as exc:
+        raise SystemExit(str(exc)) from exc
 
     if args.main_bin:
         with open(args.main_bin, "rb") as f:
@@ -234,15 +300,30 @@ def main() -> None:
     base_fw, meta = repack_image(orig_fw[:0x1E36B4], bytes(main_bin))
     simulate_bootloader_checks(bytes(base_fw), bytes(main_bin))
 
+    # Safety invariants: bootloader and BIN_PACKAGE must remain byte-for-byte identical.
+    assert bytes(base_fw[:0x11000]) == orig_fw[:0x11000], "Bootloader region 0x000000..0x010fff was modified!"
+    assert bytes(base_fw[BIN_PKG_START:EXPECTED_MERGE_END]) == orig_fw[BIN_PKG_START:EXPECTED_MERGE_END], (
+        "BIN_PACKAGE region 0x1a0000..0x1e36af was modified!"
+    )
+
     target_size = args.pad_size if args.pad_size else len(orig_fw)
     if target_size < len(base_fw):
         raise SystemExit(f"pad-size {target_size:#x} is smaller than occupied firmware {len(base_fw):#x}")
-    out_bytes = bytes(base_fw) + b"\xff" * (target_size - len(base_fw))
+
+    # Preserve any upper-flash bytes present in input_fw (e.g. NVRAM/calibration at 0x3d0000..0x3fffff
+    # in a full 16 MiB dump); only pad with 0xFF beyond len(orig_fw).
+    preserved_tail = orig_fw[len(base_fw) : min(len(orig_fw), target_size)]
+    pad_len = target_size - len(base_fw) - len(preserved_tail)
+    out_bytes = bytes(base_fw) + preserved_tail + (b"\xff" * pad_len)
+    assert len(out_bytes) == target_size
 
     with open(args.output_fw, "wb") as f:
         f.write(out_bytes)
 
-    ranges = changed_sector_ranges(orig_fw, out_bytes)
+    compare_limit = min(len(orig_fw), len(out_bytes))
+    ranges = changed_sector_ranges(orig_fw, out_bytes, limit=compare_limit)
+    print(f"Input  SHA-256: {hashlib.sha256(orig_fw).hexdigest()} ({len(orig_fw)} bytes)")
+    print(f"Output SHA-256: {hashlib.sha256(out_bytes).hexdigest()} ({len(out_bytes)} bytes)")
     print(
         f"Patched & repacked: ap_len=0x{meta['ap_len']:x} ap_end=0x{meta['ap_end']:x} "
         f"ap_crc=0x{meta['ap_crc']:08x} full_crc=0x{meta['full_crc']:08x}"
