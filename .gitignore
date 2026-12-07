@@ -1,0 +1,7 @@
+# Raw / patched SPI flash dumps and extracted binaries
+*.bin
+extract/
+ghidra_proj/
+__pycache__/
+*.pyc
+.DS_Store
