@@ -144,7 +144,7 @@ Crucially:
 > 2. **Stop DDC polling daemons & disable host power management:** Stop KDE PowerDevil DDC brightness service, `ddcutil-service`, `ddccontrol`, or any background scripts touching `/dev/i2c-*`. Disable host suspend, screen-lock DPMS sleep, and GPU runtime PM for the full **~10–15+ minute** flashing window, and do not hotplug displays or open display settings.
 > 3. **Verify dual-read backups off-box:** Confirm you have two identical SHA-256 reads of `dump/first2mb.bin` (passing both CRC-32 checks) **plus** `dump/nvram_calib_3d0000_3fffff.bin` stored safely off the machine.
 > 4. **Generate per-region patched & stock rollback slices (no 16 MiB `0xFF`-padded image needed):**
->    Using `--region-dir` emits a dynamically computed `flash_patch.layout` (safe across different `zlib` implementations whose compressed size could shift `patch2`'s upper bound) plus exact `patch0..patch3.bin` and `stock_patch0..stock_patch3.bin` slices. Because `-w` is invoked with **no** global 16 MiB image file, `flashrom` aborts immediately if `-l` is ever accidentally omitted—eliminating the risk of overwriting `0x3d0000..0x3fffff` with `0xFF`.
+>    Using `--region-dir` emits a dynamically computed `flash_patch.layout` (safe across different `zlib` implementations whose compressed size could shift `patch2`'s upper bound or change region count) plus exact `patchN.bin` and `stock_patchN.bin` slices. Because `-w` is invoked with **no** global 16 MiB image file, `flashrom` aborts immediately if `-l` is ever accidentally omitted—eliminating the risk of overwriting `0x3d0000..0x3fffff` with `0xFF`.
 >    ```bash
 >    python3 scripts/patch_and_repack.py \
 >      dump/first2mb.bin \
@@ -153,6 +153,16 @@ Crucially:
 >
 >    # Inspect whether the generated layout matches the reference layout (patch2 upper bound can vary slightly by zlib version)
 >    diff -u layouts/flash_patch.layout dump/flash_regions/flash_patch.layout || true
+>
+>    # Build dynamic -i region arrays from the generated layout (handles any region count safely)
+>    PATCH_ARGS=()
+>    STOCK_ARGS=()
+>    while read -r _ region; do
+>      [[ -n "$region" ]] || continue
+>      PATCH_ARGS+=(-i "${region}:dump/flash_regions/${region}.bin")
+>      STOCK_ARGS+=(-i "${region}:dump/flash_regions/stock_${region}.bin")
+>    done < dump/flash_regions/flash_patch.layout
+>    printf 'Regions to flash: %s\n' "${PATCH_ARGS[*]}"
 >    ```
 >    *(If your workflow requires a 16 MiB full image for an external programmer, pass `--pad-size 0x1000000` only when paired with `-l`, or splice `dump/nvram_calib_3d0000_3fffff.bin` into `0x3d0000..0x3fffff`.)*
 
@@ -168,7 +178,10 @@ Crucially:
    ```bash
    sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" --wp-status
    ```
-   Confirm `Protection mode: disabled` (if enabled, clear with `--wp-disable` using `noreset=1`).
+   Confirm **both** `Protection mode: disabled` **and** `Protection range: start=0x00000000 length=0x00000000`. If either hardware WP or a non-zero BP0..BP3 block-protection range is active, clear both with `--wp-disable --wp-range=0,0` (keeping `noreset=1`):
+   ```bash
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" --wp-disable --wp-range=0,0
+   ```
 
 2. **4 KiB 261-byte I2C write/erase canary test on unused `0x200000:0x200fff` (recommended):**
    ```bash
@@ -186,17 +199,12 @@ Crucially:
    sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
      -l layouts/canary_test.layout -i canary:dump/canary_orig.bin -N -w
    ```
-   If Step 2b fails (e.g. GPU I2C controller rejects 261-byte writes), **stop here** and release ISP mode cleanly (Step 5)—zero firmware sectors were touched!
+   If Step 2b fails (e.g. GPU I2C controller rejects 261-byte writes), **stop here** and release ISP mode cleanly (Step 5)—zero firmware sectors were touched! If Step 2c fails, retry Step 2c until `VERIFIED.` before proceeding or releasing ISP.
 
 3. **Write ONLY the patched regions while holding ISP mode (`-N` + `noreset=1`, per-region slices):**
    ```bash
    sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
-     -l dump/flash_regions/flash_patch.layout \
-     -i patch0:dump/flash_regions/patch0.bin \
-     -i patch1:dump/flash_regions/patch1.bin \
-     -i patch2:dump/flash_regions/patch2.bin \
-     -i patch3:dump/flash_regions/patch3.bin \
-     -N -w
+     -l dump/flash_regions/flash_patch.layout "${PATCH_ARGS[@]}" -N -w
    ```
    `flashrom` reads only the included regions, erases modified blocks (4 KiB `0x20` on `patch0`/`patch1`/`patch3`; aligned 4/32/64 KiB `0x20`/`0x52`/`0xD8` strictly clipped inside `patch2`), writes, and verifies before exiting with the scaler still halted in ISP mode.
 
@@ -204,23 +212,13 @@ Crucially:
    Run an explicit verify pass (`-v` verifies only included layout regions):
    ```bash
    sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
-     -l dump/flash_regions/flash_patch.layout \
-     -i patch0:dump/flash_regions/patch0.bin \
-     -i patch1:dump/flash_regions/patch1.bin \
-     -i patch2:dump/flash_regions/patch2.bin \
-     -i patch3:dump/flash_regions/patch3.bin \
-     -v
+     -l dump/flash_regions/flash_patch.layout "${PATCH_ARGS[@]}" -v
    ```
    - **If Step 3 or Step 4 reports ANY error (NACK, erase failure, or verify mismatch):**
      **DO NOT power-cycle the monitor!** The scaler is still in ISP mode and reachable on `0x49`. Either retry Step 3 or immediately roll back to stock using the per-region stock slices:
      ```bash
      sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
-       -l dump/flash_regions/flash_patch.layout \
-       -i patch0:dump/flash_regions/stock_patch0.bin \
-       -i patch1:dump/flash_regions/stock_patch1.bin \
-       -i patch2:dump/flash_regions/stock_patch2.bin \
-       -i patch3:dump/flash_regions/stock_patch3.bin \
-       -N -w
+       -l dump/flash_regions/flash_patch.layout "${STOCK_ARGS[@]}" -N -w
      ```
      Confirm `VERIFIED.` before releasing ISP mode.
 

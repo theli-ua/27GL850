@@ -68,8 +68,8 @@ The main firmware image occupies **`0x000000..0x1e36b3`** (1,980,084 bytes). Sta
 | Flash Offset Range | Size | Description |
 | :--- | :--- | :--- |
 | `0x000000 .. 0x001fff` | 8 KiB | 8051 standby/boot stub |
-| `0x002000 .. 0x00ff3f` | ~55.8 KiB | AEON Stage-1 (`FUN_00002376` / `FUN_00002000`) + Stage-2 (`0x005c1d..0x0063b3`) bootloader; chip string at `0x00ff00` |
-| `0x00ff40 .. 0x00ffff` | 192 B | Zero-padded (`0x00`) bootloader header trailer with build date/time (`Mar 15 2021` / `14:33:11`) at `0x00ffc0..0x00ffd4` |
+| `0x002000 .. 0x00ff1f` | ~55.8 KiB | AEON Stage-1 (`FUN_00002376` / `FUN_00002000`) + Stage-2 (`0x005c1d..0x00aad8`, size `0x4ebc`) bootloader; chip string at `0x00ff00..0x00ff1f` |
+| `0x00ff20 .. 0x00ffff` | 224 B | Zero-padded (`0x00`) bootloader header trailer with build date/time (`Mar 15 2021` / `14:33:11`) at `0x00ffc0..0x00ffd4` |
 | `0x010000 .. 0x010fdf` | ~4 KiB | `CodaTag` / dual-image slot header (`0x010000`: `0x00` in stock; valid values `0x00`/`0x01`/`0x10`/`0x11`, where `(tag & 0xf) == 1` selects backup slot `0xbf0000` and `0` selects primary `0x000000`) |
 | `0x010fe0 .. 0x010fff` | 32 B | Build tags: `MSVC0000S3` + `SBT_YYMMDD00536735000` |
 | `0x011000 .. 0x01107f` | 128 B | **Chunk & CRC table** (`0x011000..0x01102f`, see §4) + flags (`0x011060..0x011067`) |
@@ -132,7 +132,7 @@ Note the **endianness difference** between the two stored CRCs:
 1. **AP CRC (`0x011014`):** Stored **little-endian**, calculated over `fw[0x031080 : AP_END]`.
 2. **Full-Image CRC (`0x1e36b0`):** Stored **big-endian**, calculated over `fw[0x000000 : 0x1e36b0]`. Appending this big-endian 4-byte word causes `crc32_msb(fw[0x000000 : 0x1e36b4]) == 0`.
 
-### Bootloader Verification Flow (`0x002000..0x0063b3`)
+### Bootloader Verification Flow (`0x002000..0x00aad8`)
 1. **Stage-1 (`FUN_00002376` -> `FUN_00002000`):** Reads `CodaTag` at `0x10000` twice to pick active flash base (`0x000000` for `0x00`/`0x10` or backup `0xbf0000` for `0x01`/`0x11`). When `CodaTag` is valid (`0x00` in stock), Stage-1 skips the dual-image fallback full-CRC check (`FUN_00003e06` over `[0 : MERGE_END + 4]` expecting `0`), configures the PM51 8051 base (`0x011080`), copies Stage-2 (`0x005c1d`, size `0x4ebc`) to DRAM `0x01000100`, and jumps to it. Keeping the full-image CRC at `0x1e36b0` valid is still required so the fallback CRC path passes if ever invoked.
 2. **Stage-2 (`0x005c1d` -> `FUN_00005e80`):**
    - Verifies compression magic `be ad de` at `AP_START + 0x1147` (`0x321c7`).
@@ -143,9 +143,9 @@ Note the **endianness difference** between the two stored CRCs:
 ### Extracted `BIN_PACKAGE` Assets (`0x033080` / `0x1a0008..0x1e36af`)
 Unpacking the stock image yields `MAIN_00031080.bin` (`2,974,528` bytes) plus 10 `BIN_PACKAGE` entries:
 - `00_010a_001a0008.bin` (65,544 B)
-- `01_0110_001b0010.bin` .. `05_0121_001b09c0.bin` (128 B each)
+- `01_0110_001b0010.bin`, `02_0111_001b0030.bin`, `04_0120_001b09a0.bin`, `05_0121_001b09c0.bin` (128 B each)
 - `03_0112_001b0050.bin` (9,536 B)
 - `06_0122_001b09e0.bin` (18,173 B)
-- `07_0817_001b1bb8.bin` (807,424 B — OSD graphics/fonts)
+- `07_0817_001b1bb8.bin` (807,424 B decompressed — OSD graphics/fonts)
 - `08_0827_001e3038.bin` (4,792 B)
 - `09_d000_001e36a8.bin` (8 B — end marker `55 aa ab cd 00 00 bb b7`)

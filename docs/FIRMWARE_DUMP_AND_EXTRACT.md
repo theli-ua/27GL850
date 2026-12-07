@@ -39,7 +39,7 @@ sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C" --wp-status
 
 Expected detection on this 2022 `27GL850_GN88A` unit:
 - Chip detected: **`GigaDevice GD25Q128C`** (`16384 KiB`, `SPI`).
-- Write protection disabled (`Protection mode: disabled`, range `0x000000` len `0x000000`). If any protection range covering `0x000000..0x1fffff` is enabled, clear it with `--wp-disable` before attempting any write.
+- Write protection disabled (`Protection mode: disabled`, `Protection range: start=0x00000000 length=0x00000000`). If hardware protection or any non-zero block-protection range (`BP0..BP3`) is enabled, clear **both** mode and range with `--wp-disable --wp-range=0,0` before attempting any write (`--wp-disable` alone only clears status-register lock mode, not the BP range).
 
 ---
 
@@ -116,7 +116,7 @@ ap_crc = struct.unpack_from("<I", fw, 0x11014)[0]
 merge_end = struct.unpack_from("<I", fw, 0x11020)[0]
 
 print(f"AP_START=0x{ap_start:06x} AP_END=0x{ap_end:06x} MERGE_END=0x{merge_end:06x}")
-print(f"Model: {fw[0x3219e:0x321b2].split(b'\\x00', 1)[0].decode()}")
+print(f"Model: {fw[0x3219e:0x321b2].split(b'\x00', 1)[0].decode()}")
 assert crc32_msb(fw[ap_start:ap_end]) == ap_crc, "AP CRC mismatch!"
 assert crc32_msb(fw[:merge_end + 4]) == 0, "Full-image CRC mismatch!"
 assert all(b == 0xff for b in fw[merge_end + 4:]), "Unexpected non-FF bytes after MERGE_END!"
@@ -131,7 +131,7 @@ Expected stock values for `27GL850_GN88A` (`V3.3`):
 
 Trim to the exact occupied firmware image (`1,980,084` bytes) if convenient:
 ```bash
-dd if=first2mb.bin of=27gl850_fw_0x000000_0x1e36b3.bin bs=1 count=$((0x1e36b4))
+head -c $((0x1e36b4)) first2mb.bin > 27gl850_fw_0x000000_0x1e36b3.bin
 ```
 
 ---
@@ -139,19 +139,17 @@ dd if=first2mb.bin of=27gl850_fw_0x000000_0x1e36b3.bin bs=1 count=$((0x1e36b4))
 ## 5. Extracting `MAIN_00031080.bin` & `BIN_PACKAGE` Assets
 
 ### Method A: Using `mstar_extract_decompress` (`extract_mstar`)
-Clone and build [mstar_extract_decompress](https://github.com/shinyquagsire23/mstar_extract_decompress):
+Clone and build [mstar_extract_decompress](https://github.com/shinyquagsire23/mstar_extract_decompress) in a separate build directory (e.g. `/tmp`):
 
 ```bash
-git clone https://github.com/shinyquagsire23/mstar_extract_decompress.git
-cd mstar_extract_decompress
-clang -g -o extract_mstar 7alloc.c lzmadec.c ms_decompress.c zlib.c main_extract.c
+git clone https://github.com/shinyquagsire23/mstar_extract_decompress.git /tmp/mstar_extract_decompress
+(cd /tmp/mstar_extract_decompress && clang -g -o extract_mstar 7alloc.c lzmadec.c ms_decompress.c zlib.c main_extract.c)
 ```
 
-Run extraction inside a dedicated output directory (it creates `extract/` in the current working directory):
+From `dump/`, run extraction inside a dedicated output directory (`extract_mstar` creates `extract/` in the current working directory):
 
 ```bash
-mkdir -p unpacked && cd unpacked
-/path/to/mstar_extract_decompress/extract_mstar ../27gl850_fw_0x000000_0x1e36b3.bin
+mkdir -p unpacked && (cd unpacked && /tmp/mstar_extract_decompress/extract_mstar ../27gl850_fw_0x000000_0x1e36b3.bin)
 ```
 
 Outputs in `unpacked/extract/`:

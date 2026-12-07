@@ -54,7 +54,7 @@ Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0
 
 > [!IMPORTANT]
 > - On **stock firmware**, use **OSD Quick-Select key injection (`VCP 0xF0`)** (see §6) to switch inputs over DDC.
-> - To make `ddcutil setvcp 60 <0x0f|0x11|0x12>` (or `0x50` `setvcp F4`) switch inputs directly, see the researched immediate-switch patch extensions in [docs/PATCH_AND_FLASH_PLAN.md](PATCH_AND_FLASH_PLAN.md#6-research-immediate-input-switch-patch-extensions-0x50-f4--vcp-0x60).
+> - To make `ddcutil setvcp 60 <0x0f|0x11|0x12>` (or `0x50` `setvcp F4`) switch inputs directly, see the researched immediate-switch patch extensions in [docs/PATCH_AND_FLASH_PLAN.md](PATCH_AND_FLASH_PLAN.md#6-research-immediate-input-switch-patch-extensions-0x50-0xf4--vcp-0x60).
 
 ---
 
@@ -69,7 +69,7 @@ Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0
 | `0x16` | **Red Gain** | `0` – `100` | `ddcutil setvcp 16 50` | Dispatches OSD message `0x80` (`sub=9` -> `FUN_00296ae0`). |
 | `0x18` | **Green Gain** | `0` – `100` | `ddcutil setvcp 18 50` | Same handler as `0x16`. |
 | `0x1A` | **Blue Gain** | `0` – `100` | `ddcutil setvcp 1A 50` | Same handler as `0x16`. |
-| `0x69` | **Color Temp (Kelvin)** | `16-bit` (e.g. `0x1964` = `6500` K) | `ddcutil setvcp 69 0x1964` | Dispatches OSD message `0x80` (`sub=8` -> `FUN_00296d8a`). Step table in `FUN_0029759e` spans `4000K..10000K`. |
+| `0x69` | **Color Temp (Kelvin)** | `16-bit` (e.g. `0x1964` = `6500` K) | `ddcutil --permit-unknown-feature setvcp 69 0x1964` | Dispatches OSD message `0x80` (`sub=8` -> `FUN_00296d8a`). Step table in `FUN_0029759e` spans `4000K..10000K`. Requires `--permit-unknown-feature` (`0x69` is `< 0xE0` and non-standard in MCCS). |
 | `0x62` | **Headphone/Audio Volume** | `0` – `100` | `ddcutil setvcp 62 40` | `FUN_00296a2a`, triggers OSD bar update (`msg 0x80`, `sub=1` -> volume/OSD). |
 | `0x8D` | **Audio Mute** | `1` = Mute, `2` = Unmute (`0` toggles) | `ddcutil setvcp 8D 2` | `FUN_002969d6`. |
 | `0xD6` | **Power Mode (DPMS)** | `0x01` = On, `0x04` = Standby/Off (`0x05` is ignored by firmware) | `ddcutil setvcp D6 0x04` | `FUN_002969b7` (`case 0xD6` at `0x002972fa`; `0x05` returns early). |
@@ -126,8 +126,9 @@ Writing `VCP 0x15` sends OSD message `0x80` (`sub=6`, `SL=value`) to `FUN_002966
 
 ```bash
 # Example: read current picture mode, switch to Gamer 1 (0x2D) or sRGB (0x2E)
-ddcutil --bus=9 getvcp 15
-ddcutil --bus=9 setvcp 15 0x2d
+# Note: 0x15 is non-standard (< 0xE0), so ddcutil requires --permit-unknown-feature.
+ddcutil --bus=9 --permit-unknown-feature getvcp 15
+ddcutil --bus=9 --permit-unknown-feature setvcp 15 0x2d
 ```
 
 ---
@@ -156,15 +157,15 @@ ddcutil --bus=9 setvcp F7 2     # Adaptive-Sync: Extended
 
 In `FUN_002971e3`, writing a 16-bit value `0xHHLL` (`SH = high byte`, `SL = low byte`) to **VCP `0xF0`** dispatches `FUN_002a305c(0x80, &local_26)`, which executes **`FUN_002ad3e6(SH, SL, ...)`** on the OSD window manager:
 
-| High Byte (`SH`) | Low Byte (`SL`) | Effect in `FUN_002ad3e6` | `ddcutil` Example |
+| High Byte (`SH`) | Low Byte (`SL`) | Effect in `FUN_002ad3e6` | `ddcutil` Example (`--noverify` recommended) |
 | :--- | :--- | :--- | :--- |
-| `0x00` | `0x00` | **Close OSD** (`FUN_002af4d3()`) | `ddcutil setvcp F0 0x0000` |
-| `0x00` | `0x01` | **Close OSD + clear key state** (`0..5`) | `ddcutil setvcp F0 0x0001` |
-| `0x01` | `0x00` | **Open Quick Input / Menu** (`FUN_002c72cf()`) | `ddcutil setvcp F0 0x0100` |
-| `0x02` | `0x00` | **OSD Lock Off** (`FUN_002a53be(0)`) | `ddcutil setvcp F0 0x0200` |
-| `0x03` | `0x00` | **OSD Lock On** (`FUN_002a53be(1)`) | `ddcutil setvcp F0 0x0300` |
-| `0x04` | `key` | **Inject virtual OSD key event** (`msg 0x10`, key code `SL` -> `FUN_002ad532`) | `ddcutil setvcp F0 0x0443` |
-| `0x05` | `val` | Set Contrast (`FUN_00296f9e(SL)`) | `ddcutil setvcp F0 0x0546` |
+| `0x00` | `0x00` | **Close OSD** (`FUN_002af4d3()`) | `ddcutil --noverify setvcp F0 0x0000` |
+| `0x00` | `0x01` | **Close OSD + clear key state** (`0..5`) | `ddcutil --noverify setvcp F0 0x0001` |
+| `0x01` | `0x00` | **Open Quick Input / Menu** (`FUN_002c72cf()`) | `ddcutil --noverify setvcp F0 0x0100` |
+| `0x02` | `0x00` | **OSD Lock Off** (`FUN_002a53be(0)`) | `ddcutil --noverify setvcp F0 0x0200` |
+| `0x03` | `0x00` | **OSD Lock On** (`FUN_002a53be(1)`) | `ddcutil --noverify setvcp F0 0x0300` |
+| `0x04` | `key` | **Inject virtual OSD key event** (`msg 0x10`, key code `SL` -> `FUN_002ad532`) | `ddcutil --noverify setvcp F0 0x0443` |
+| `0x05` | `val` | Set Contrast (`FUN_00296f9e(SL)`) | `ddcutil --noverify setvcp F0 0x0546` |
 | `0x06` | `mode` | Set Picture Mode (`FUN_002966df(SL)`) | — |
 | `0x07` | `val` | Set Color Preset (`FUN_00296ee6(SL)`) | — |
 | `0x08` | `val` | Set Color Temp (`FUN_00296d8a`) | — |
@@ -199,12 +200,12 @@ ddcutil --bus=9 --noverify setvcp F0 0x0444   # Confirm and switch
 
 ## 7. Reading Full Model & Firmware String (`VCP 0xAF`)
 
-From `case -0x51` (`0xAF`) in `FUN_0029759e` and `FUN_002971e3`:
+From `case -0x51` (`0xAF`) in `FUN_0029759e` and `FUN_002971e3` (pass `--permit-unknown-feature` because `0xAF < 0xE0` is non-standard, and `--noverify` on `setvcp` so `ddcutil`'s default post-write verify read does not consume Read 1):
 1. Arm the readout pointer by writing `0xAA` to `VCP 0xAF`:
    ```bash
-   ddcutil --bus=9 setvcp AF 0xAA
+   ddcutil --bus=9 --permit-unknown-feature --noverify setvcp AF 0xAA
    ```
-2. Read `VCP 0xAF` repeatedly (`getvcp AF`):
+2. Read `VCP 0xAF` repeatedly (`ddcutil --bus=9 --permit-unknown-feature getvcp AF`):
    - **Read 1** returns `high_byte = 0xAA`, `low_byte = string_length`.
    - **Reads 2 .. N** return `high_byte = index`, `low_byte = ASCII byte` of `<Model>-V32` (constructed via `FUN_002888d1(&DAT_004db248)` + `"-V32"`).
    - **Final read** (`index == length`) returns the XOR checksum of all string bytes.

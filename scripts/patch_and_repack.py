@@ -281,6 +281,17 @@ def main() -> None:
     parser.add_argument("--extract-mstar", help="Optional path to extract_mstar binary for extra verification")
     args = parser.parse_args()
 
+    in_real = os.path.realpath(args.input_fw)
+    for label, out_path in (
+        ("output_fw", args.output_fw),
+        ("--out-main", args.out_main),
+        ("--layout-out", args.layout_out),
+    ):
+        if out_path and os.path.realpath(out_path) == in_real:
+            raise SystemExit(f"Refusing to overwrite input_fw via {label}: {out_path}")
+    if args.main_bin and args.out_main and os.path.realpath(args.main_bin) == os.path.realpath(args.out_main):
+        raise SystemExit(f"Refusing to overwrite --main-bin in-place via --out-main: {args.out_main}")
+
     with open(args.input_fw, "rb") as f:
         orig_fw = f.read()
 
@@ -308,6 +319,9 @@ def main() -> None:
 
     apply_allports_patch(main_bin)
     if args.out_main:
+        out_main_dir = os.path.dirname(args.out_main)
+        if out_main_dir:
+            os.makedirs(out_main_dir, exist_ok=True)
         with open(args.out_main, "wb") as f:
             f.write(main_bin)
 
@@ -331,6 +345,9 @@ def main() -> None:
     out_bytes = bytes(base_fw) + preserved_tail + (b"\xff" * pad_len)
     assert len(out_bytes) == target_size
 
+    out_fw_dir = os.path.dirname(args.output_fw)
+    if out_fw_dir:
+        os.makedirs(out_fw_dir, exist_ok=True)
     with open(args.output_fw, "wb") as f:
         f.write(out_bytes)
 
@@ -350,12 +367,18 @@ def main() -> None:
     print(f"Total to erase/write: {total_bytes // 1024} KiB")
 
     if args.layout_out:
+        layout_dir = os.path.dirname(args.layout_out)
+        if layout_dir:
+            os.makedirs(layout_dir, exist_ok=True)
         with open(args.layout_out, "w", encoding="ascii") as lf:
             for idx, (s, e) in enumerate(ranges):
                 lf.write(f"{s:06x}:{e:06x} patch{idx}\n")
 
     if args.region_dir:
         os.makedirs(args.region_dir, exist_ok=True)
+        for existing in os.listdir(args.region_dir):
+            if (existing.startswith("patch") or existing.startswith("stock_patch")) and existing.endswith(".bin"):
+                os.remove(os.path.join(args.region_dir, existing))
         layout_path = os.path.join(args.region_dir, "flash_patch.layout")
         with open(layout_path, "w", encoding="ascii") as lf:
             for idx, (s, e) in enumerate(ranges):
@@ -367,11 +390,12 @@ def main() -> None:
                 s_slice = orig_fw[s : min(e + 1, len(orig_fw))]
                 if len(s_slice) < rlen:
                     s_slice += b"\xff" * (rlen - len(s_slice))
+                assert len(p_slice) == rlen and len(s_slice) == rlen
                 with open(os.path.join(args.region_dir, f"patch{idx}.bin"), "wb") as pf:
                     pf.write(p_slice)
                 with open(os.path.join(args.region_dir, f"stock_patch{idx}.bin"), "wb") as sf:
                     sf.write(s_slice)
-        print(f"Wrote per-region layout & patch/stock slices to: {args.region_dir}")
+        print(f"Wrote per-region layout & {len(ranges)} patch/stock slice pairs to: {args.region_dir}")
 
     if args.extract_mstar:
         with tempfile.TemporaryDirectory() as tmpd:
