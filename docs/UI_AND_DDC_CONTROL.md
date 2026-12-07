@@ -224,12 +224,12 @@ When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose 
 | `0xCA` | Query model string | Calls `FUN_002888d1` (`27GL850/GN88A`), sends 10-byte reply |
 | `0xCC` | Status / sync flags | Replies with 2-byte status |
 | `0xD0..0xDF` | Read/Write Picture Mode NVRAM slots `1..8` | `FUN_00293f59` / `FUN_002939fc` |
-| `0xE3` | Read power/lock status | Replies `[0x85, status, 0, 0, 0]` (live-verified on DP-1 while inactive) |
+| `0xE3` | Read power/lock status | Replies `[0x85, status, 0, 0, 0]` (live-verified on active DP-1) |
 | `0xE4` | Save calibration / picture state | Dispatches `msg 0x60` (`0xE4`) |
 | `0xE5/0xE6/0xE7` (via VCP `0xE6/0xE7`) | 3D LUT / 1D Gamma upload | `FUN_00298cd0` / `FUN_00298eae` (hardware calibration) |
 | `0xF0` | **Factory Reset** (`FUN_002958b8()`) | Dispatches `msg 0x60` (`0xF0`) — avoid sending accidentally! |
 | `0xF4` | **Switch Active Input** (**Blocked on stock**) | Calls `FUN_00299470(SL, SH, 0xf4, &buf)` (`0x90`->`0` HDMI-1, `0x91`->`1` HDMI-2, `0xd0`->`2` DP-1 via `FUN_00299079`), queuing `msg 0x60` -> `FUN_002a6f57` -> `FUN_002a8001`. **Returns early on stock `27GL850_GN88A`** because model ID `14` (`0x0e` from `FUN_00287758`) is not in bitmask `0x003dbffe`. *(Note: unlike `27GP850` V3.06 `FUN_002b7c5a`, `27GL850_GN88A` `0x002a5607` does **not** have the stack-overwrite bug.)* |
-| `0xF8` | Read flash/EEPROM debug block | Reads `0x50` bytes at `0x3fe000 + offset` |
+| `0xF8` | Read factory SPI flash block | Reads `0x50` bytes from `GD25Q128C` at `0x3fe000 + offset` |
 | `0xB2` | Full-white burn-in/test pattern | `SL != 0` sets brightness 100 + white screen for 5s |
 
 > [!CAUTION]

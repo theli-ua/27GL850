@@ -25,18 +25,19 @@ Ensure `i2c-dev` is loaded (`sudo modprobe i2c-dev`) and you have read/write per
 
 ---
 
-## 2. Probing the Flash Chip
+## 2. Probing the Flash Chip & Checking Write Protection
 
-Probe first without reading or writing (replace `8` with your HDMI I2C bus number from `ddcutil detect` or `i2cdetect -l`):
+Before touching `/dev/i2c-*` with `mstarddc_spi`, **stop any desktop services that poll DDC/CI** (e.g. KDE PowerDevil DDC brightness helper, `ddcutil-service`, `ddccontrol`, or monitor control widgets) so concurrent I2C traffic cannot interrupt ISP mode.
+
+Probe first without reading or writing, and check SPI write-protection status (replace `8` with your HDMI I2C bus number from `ddcutil detect` or `i2cdetect -l`):
 
 ```bash
-sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49
+sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C" --wp-status
 ```
 
 Expected detection on this 2022 `27GL850_GN88A` unit:
 - Chip detected: **`GigaDevice GD25Q128C`** (`16384 KiB`, `SPI`).
-
-If multiple definitions match or you want explicit selection, pass `-c "GD25Q128C"`.
+- Write protection disabled (`Protection mode: disabled`, range `0x000000` len `0x000000`). If any protection range covering `0x000000..0x1fffff` is enabled, clear it with `--wp-disable` before attempting any write.
 
 ---
 
@@ -44,10 +45,11 @@ If multiple definitions match or you want explicit selection, pass `-c "GD25Q128
 
 Dumping all 16 MiB in one command over 100 kHz DDC I2C would take ~25+ minutes and risk transient I2C NACKs. Instead:
 1. Dump the **first 2 MiB (`0x000000..0x1fffff`)** in 4 chunks using [layouts/dump_first2mb.layout](../layouts/dump_first2mb.layout).
-2. Spot-check the **upper 14 MiB (`0x200000..0xffffff`)** using [layouts/dump_probe_upper.layout](../layouts/dump_probe_upper.layout) to confirm it is empty (`0xFF`).
+2. Back up the **factory calibration & NVRAM block (`0x3d0000..0x3fffff`, 192 KiB)** using [layouts/dump_nvram_calib.layout](../layouts/dump_nvram_calib.layout).
+3. Optionally spot-check remaining upper sectors (`0x200000..0xffffff`, outside `0x3d0000..0x3fffff`) using [layouts/dump_probe_upper.layout](../layouts/dump_probe_upper.layout) to confirm they are erased (`0xFF`).
 
 ### Step 1: Dump First 2 MiB (`0x000000..0x1fffff`)
-Using `flashrom` `-l ... -i <region>:<output_file>` reads only the specified range (note: older `flashrom` versions still allocate a 16 MiB file when saving full `-r`, whereas `--layout` + `-i region:file` writes just the region or slices cleanly — verify file sizes!):
+Using `flashrom` `-l ... -i <region>:<output_file> -r` (without a global output filename on `flashrom` v2.0+) reads **only** the specified region and writes its exact byte length to `<output_file>`. Passing `noreset=1` keeps the scaler in ISP mode between chunks so it does not reboot 4 times; omit `noreset=1` on the final probe to exit ISP mode cleanly:
 
 ```bash
 mkdir -p dump && cd dump
@@ -59,21 +61,32 @@ for spec in \
   "chunk3:c3_160000_1fffff.bin"; do
   region="${spec%%:*}"
   out="${spec#*:}"
-  sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C" \
-    -l ../layouts/dump_first2mb.layout -i "${region}:${out}" -r /dev/null
+  sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \
+    -l ../layouts/dump_first2mb.layout -i "${region}:${out}" -r
 done
+
+cat c0_000000_04ffff.bin c1_050000_0bffff.bin c2_0c0000_15ffff.bin c3_160000_1fffff.bin > first2mb.bin
+ls -lh first2mb.bin  # Must be exact 2097152 bytes (0x200000)
+sha256sum first2mb.bin
 ```
 
 > [!TIP]
-> If your `flashrom` version does not accept `-r /dev/null` with `-i region:file`, pass `-r tmp_full.bin` (which only writes the selected region when `-i` is active, or check `-i region` syntax in `flashrom --help`) and assemble `first2mb.bin` from the 4 chunks:
-> ```bash
-> cat c0_000000_04ffff.bin c1_050000_0bffff.bin c2_0c0000_15ffff.bin c3_160000_1fffff.bin > first2mb.bin
-> ls -lh first2mb.bin  # Must be exact 2097152 bytes (0x200000)
-> ```
-> Always take a **second independent read** of `first2mb.bin` (or re-read `chunk0..chunk3` into `verify/`) and compare `sha256sum` before trusting a dump!
+> - Always take a **second independent read** of `first2mb.bin` (dump `chunk0..chunk3` into `verify/` and compare `sha256sum`) before trusting a backup.
+> - If an older `flashrom` build rejects `-r` without a filename when `-i region:file` is used, pass `-r /dev/null`.
 
-### Step 2: Confirm Upper 14 MiB (`0x200000..0xffffff`) Is Unused
-Check representative 4 KiB pages across `0x200000..0xffffff` with [layouts/dump_probe_upper.layout](../layouts/dump_probe_upper.layout). All probed regions on stock `27GL850_GN88A` contain `100% 0xFF`.
+### Step 2: Back Up Factory Calibration LUTs & NVRAM (`0x3d0000..0x3fffff`)
+Firmware reverse-engineering confirms that factory calibration LUTs (`0x3d0000..0x3f5fff`), wear-leveled OSD NVRAM (`0x3fa000..0x3fdfff`, `0x3ff000..0x3fffff`), and factory data (`0x3fe000`) live in upper SPI flash just below 4 MiB. Back up these 192 KiB while still in ISP mode, then exit ISP mode cleanly:
+
+```bash
+sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \
+  -l ../layouts/dump_nvram_calib.layout -i nvram_calib:nvram_calib_3d0000_3fffff.bin -r
+
+# Release ISP mode and reset scaler (no noreset=1)
+sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C"
+```
+
+### Step 3: Optional Upper-Flash Spot Check (`0x200000..0xffffff`)
+Representative 4 KiB pages outside `0x3d0000..0x3fffff` (including the dual-image slot at `0xbf0000`) can be checked with [layouts/dump_probe_upper.layout](../layouts/dump_probe_upper.layout). All probed pages outside `0x3d0000..0x3fffff` on stock `27GL850_GN88A` are `0xFF`.
 
 ---
 

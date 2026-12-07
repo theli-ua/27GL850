@@ -28,17 +28,17 @@ ch = FUN_00288868();           // Always returns 4 (unused HID/I2C channel)
 FUN_00295f5b(ch);              // Poll channel 4
 ```
 
-Channel mapping in `DAT_003cf014` (stride `0xac`):
+Channel mapping in `DAT_003cf014` (stride `0xac`, assigned by port config `DAT_003e421c` `model_idx = 7` from `DAT_003e420c = 0xc987`):
 
 | Channel (`param_1`) | Physical Port | `DAT_003cf014` (`word0`, `word1`) | Hardware Slot |
 | :--- | :--- | :--- | :--- |
 | `0` | **DisplayPort (DP-1)** | `0x00000003`, `0x00000120` (AUX bit `0x20`) | Slot `3` (`FUN_0020dccc`) |
-| `1` | **HDMI 2** | `0x00000002`, `0x00000408` | Slot `1` |
-| `2` | **HDMI 1** | `0x00000001`, `0x00000408` | Slot `0` |
-| `3` | Unused / DP-2 | `0x00000004`, `0x00040020` | — |
-| `4` | Unused HID / I2C | `0x00000003`, `0x00000004` | Slot `2` |
+| `1` | **HDMI 1** (`slot 0`, `port_idx 0`) | `0x00000002`, `0x00000408` | Slot `1` (`FUN_0020c3e6(1)`) |
+| `2` | **HDMI 2** (`slot 1`, `port_idx 1`) | `0x00000001`, `0x00000408` | Slot `0` (`FUN_0020c3e6(0)`) |
+| `3` | Unused / DP-2 | `0x00000004`, `0x00040020` | Slot `4` |
+| `4` | Unused HID / I2C | `0x00000003`, `0x00000004` | Slot `2` (`FUN_0020c3e6(2)`) |
 
-Because `FUN_00295f5b(ch)` checks the per-channel RX buffer (`FUN_002737bd(ch)`), processes DDC/CI (`0x51` -> `FUN_0029759e` / `FUN_002971e3` / `FUN_002985b9`) or LG `0x50` (`FUN_00299c26`), replies on the **same `ch`**, and clears that channel's buffer (`FUN_0027373b(1, ch)`), polling `ch = 0, 1, 2` unconditionally makes every port respond even when inactive.
+Because `FUN_00295f5b(ch)` immediately checks the per-channel RX-ready flag (`FUN_0028c3a6(ch)` -> `FUN_002732d9(ch)` -> `DAT_004d6020[slot] == 5`) and returns with zero bus or buffer side effects when idle, polling `ch = 0, 1, 2` unconditionally is safe in both active and standby/no-signal states. When a packet arrives on any inactive port (HDMI ISR `FUN_0020cc4c` -> `FUN_0020c3e6`, DP AUX ISR `FUN_00221f38` -> `FUN_002218fa`), `FUN_00295f5b(ch)` reads that channel's buffer (`FUN_002737bd(ch)`), processes DDC/CI (`0x51`) or LG `0x50` (`FUN_00299c26`), replies on the **same `ch`**, and clears that channel's flag (`FUN_0027373b(1, ch)`).
 
 > [!NOTE]
 > `FUN_00295f5b` handles both standard `0x51` DDC/CI and LG `0x50` packets on any polled channel. However, on `27GL850_GN88A` (`V3.3`), **neither `setvcp 60` nor `0x50` `0xF4` switches inputs on stock firmware**:
@@ -67,9 +67,9 @@ AEON assembly placed at `0x00203800` (32 bytes):
 00203802: 0d 21 00     bn.sw   0x0(r1), r9
 00203805: 98 60        bt.movi r3, 0         ; channel 0 (DP-1)
 00203807: e4 12 4e a8  bg.jal  0x00295f5b
-0020380b: 98 61        bt.movi r3, 1         ; channel 1 (HDMI-2)
+0020380b: 98 61        bt.movi r3, 1         ; channel 1 (HDMI-1)
 0020380d: e4 12 4e 9c  bg.jal  0x00295f5b
-00203811: 98 62        bt.movi r3, 2         ; channel 2 (HDMI-1)
+00203811: 98 62        bt.movi r3, 2         ; channel 2 (HDMI-2)
 00203813: e4 12 4e 90  bg.jal  0x00295f5b
 00203817: 0d 21 02     bn.lwz  r9, 0x0(r1)   ; pop lr
 0020381a: 9c 24        bt.addi r1, 0x4
@@ -109,8 +109,12 @@ What the script updates automatically:
 
 ### Dry-Run Checks Already Passed
 - **`extract_mstar` round-trip:** Unpacking `27gl850_fw_patched_allports.bin` yields a decompressed `MAIN_00031080.bin[0x3800:]` matching byte-for-byte.
-- **Ghidra AEON re-analysis (`lg_27gl850_verify_patch`):** Disassembles and decompiles `0x00203800` cleanly to `FUN_00295f5b(0); FUN_00295f5b(1); FUN_00295f5b(2); return 4;` and `FUN_002ac721` cleanly.
-- **Bootloader Stage-1 & Stage-2 simulation:** Verified both `crc32_msb(fw[:0x1e36b4]) == 0` and `crc32_msb(fw[0x31080:ap_end]) == ap_crc`, `be ad de` magic, and raw `inflate` size.
+- **Ghidra 12.2 AEON audit (`pyghidra`):**
+  - Disassembled & decompiled `0x00203800` cleanly (`FUN_00295f5b(0); FUN_00295f5b(1); FUN_00295f5b(2); return 4;`), matching stock AEON 4-byte stack-frame prologue/epilogue (`FUN_00223675`).
+  - Confirmed zero real xrefs into `0x00203800..0x00203fff` (Ghidra's lone speculative xref at `0x0036ebc3` is the ASCII string `" > \0"` = `0x00203e20`).
+  - Confirmed Stage-1 (`FUN_00002376` / `FUN_00002000`) and Stage-2 (`0x005c1c` / `FUN_00005e80`) bootloader behavior, including `CodaTag == 0x00`, BDMA CRC-32 checks, raw DEFLATE (`wbits = -15`, `Z_FINISH`), and unused 2-byte trailer at `AP_END - 2`.
+  - Confirmed message-queue callback `FUN_002ae7a6` (`DAT_004db99c`) synchronously copies all 4 payload bytes into the 20-entry ring buffer at `0x004dbbfc` (safe for stack buffers).
+- **Bootloader Stage-1 & Stage-2 simulation:** Verified both `crc32_msb(fw[:0x1e36b4]) == 0` and `crc32_msb(fw[0x31080:ap_end]) == ap_crc`, `be ad de` magic, clean raw `inflate` EOF, and byte-for-byte preservation of bootloader (`0x000000..0x010fff`), `BIN_PACKAGE` (`0x1a0000..0x1e36af`), and upper flash (`0x1e36b4..`).
 
 ---
 
@@ -119,43 +123,90 @@ What the script updates automatically:
 Comparing the stock 2 MiB dump against `first2mb_patched_allports.bin` shows only **4 contiguous 4 KiB erase-sector ranges** differ (**1,296 KiB total**), listed in [layouts/flash_patch.layout](../layouts/flash_patch.layout):
 
 ```text
-011000:011fff patch0    (4 KiB   — chunk table + CRC header at 0x11000)
+011000:011fff patch0    (4 KiB   — chunk table + CRC header at 0x11000; preserves PM51 8051 code at 0x11080..0x11fff)
 032000:032fff patch1    (4 KiB   — MS_IMG_INFO u32CompressedLength at 0x321ca)
 034000:174fff patch2    (1284 KiB — compressed AP body + slack up to 0x174fff)
 1e3000:1e3fff patch3    (4 KiB   — full-image CRC-32 trailer at 0x1e36b0)
 ```
 
-Crucially, **`0x000000..0x010fff` (8051 boot stub + AEON Stage-1/Stage-2 bootloader) is never erased or written.**
+Crucially:
+- **`0x000000..0x010fff` (8051 boot stub + AEON Stage-1/Stage-2 bootloader + `CodaTag`) is never erased or written.**
+- **`0x3d0000..0x3fffff` (factory color-calibration LUTs, factory data `0x3fe000`, and OSD NVRAM) is never erased or written.**
 
-### Step-by-Step Flashing Procedure (Do Over HDMI DDC!)
+### Pre-Flash Safety Checklist
 > [!CAUTION]
-> **Do NOT flash over DisplayPort AUX.** Connect an HDMI cable from your Linux host to **HDMI 1** or **HDMI 2** on the monitor, switch the monitor to that HDMI input, confirm `flashrom -p mstarddc_spi:dev=/dev/i2c-X:49` detects `GD25Q128C`, and make sure you have a verified `first2mb.bin` backup stored safely off the machine before writing.
+> **Do NOT flash over DisplayPort AUX, and NEVER omit `-l layouts/flash_patch.layout` or `-N`.**
+> 1. **Use HDMI DDC only:** Connect an HDMI cable from your Linux host to **HDMI 1** or **HDMI 2**, switch the monitor to that HDMI input, and identify its bus (`/dev/i2c-X`) via `ddcutil detect`.
+> 2. **Stop DDC polling daemons:** Stop KDE PowerDevil DDC brightness service, `ddcutil-service`, `ddccontrol`, or any background scripts that touch `/dev/i2c-*`. Do not hotplug displays or open display settings during flashing.
+> 3. **Verify SPI write protection is off:**
+>    ```bash
+>    sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49 -c "GD25Q128C" --wp-status
+>    ```
+>    Confirm protection is disabled (if enabled, run `--wp-disable` first).
+> 4. **Verify dual-read backups off-box:** Confirm you have two identical SHA-256 reads of `dump/first2mb.bin` (passing both CRC-32 checks) **plus** `dump/nvram_calib_3d0000_3fffff.bin` stored safely off the machine.
+> 5. **Prepare BOTH the 16 MiB patched image AND a 16 MiB stock rollback image** before entering ISP mode:
+>    ```bash
+>    # 16 MiB patched image
+>    python3 scripts/patch_and_repack.py \
+>      dump/first2mb.bin \
+>      dump/gd25q128c_patched_allports.bin \
+>      --pad-size 0x1000000 \
+>      --layout-out dump/flash_patch_generated.layout
+>
+>    # Confirm generated layout matches layouts/flash_patch.layout exactly!
+>    diff -u layouts/flash_patch.layout dump/flash_patch_generated.layout
+>
+>    # 16 MiB stock rollback image (exact stock 0x000000..0x1fffff padded to 16 MiB)
+>    python3 -c '
+>    d = open("dump/first2mb.bin", "rb").read()
+>    assert len(d) == 0x200000
+>    open("dump/gd25q128c_stock_rollback.bin", "wb").write(d + b"\xff" * (0x1000000 - len(d)))
+>    '
+>    ```
+>    *(If you already have a full 16 MiB `stock_16mb.bin`, passing it as `<input_fw>` preserves `0x1e36b4..0xffffff` intact automatically.)*
 
-1. **Create a 16 MiB padded image** (if your `flashrom` requires `--layout` image size to equal the 16 MiB chip size):
-   ```bash
-   python3 scripts/patch_and_repack.py \
-     dump/first2mb.bin \
-     dump/gd25q128c_patched_allports.bin \
-     --pad-size 0x1000000
-   ```
-   *(If you already have a 16 MiB `stock_16mb.bin`, passing it as `<input_fw>` automatically preserves 16 MiB size.)*
+### Step-by-Step Flashing Procedure (`-N` + `noreset=1` Safe Workflow)
 
-2. **Double-check that only `patch0..patch3` differ** between `stock_16mb.bin` and `gd25q128c_patched_allports.bin` (optional sanity check).
+> [!IMPORTANT]
+> **Why `-N` (`--noverify-all`) and `noreset=1` are mandatory:**
+> - **Without `-N`**, `flashrom` reads the **entire 16 MiB chip** before writing AND reads the **entire 16 MiB chip again** after writing (~50+ minutes over 100 kHz I2C, massively amplifying I2C NACK risk). With `-N`, `flashrom` reads, erases, writes, and verifies **only** the 4 included regions (`1,296 KiB`, ~4–5 minutes).
+> - **With `noreset=1`**, `flashrom` keeps the scaler halted in ISP mode after exiting (and `mstarddc_spi` also auto-disables reset on I2C errors). This lets you independently verify the flash—and **immediately roll back to stock while still in ISP mode** if anything fails—before the scaler ever reboots.
 
-3. **Write only the 4 patched regions with `flashrom`:**
+1. **Write ONLY `patch0..patch3` while holding ISP mode (`-N` + `noreset=1`):**
    Replace `/dev/i2c-X` with the active HDMI DDC bus:
    ```bash
-   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49 -c "GD25Q128C" \
+   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49,noreset=1 -c "GD25Q128C" \
      -l layouts/flash_patch.layout \
      -i patch0 -i patch1 -i patch2 -i patch3 \
-     -w dump/gd25q128c_patched_allports.bin
+     -N -w dump/gd25q128c_patched_allports.bin
    ```
-   `flashrom` automatically performs read-before-erase, sector erase (`4 KiB`), write, and verify on each included region.
+   `flashrom` reads `patch0..patch3`, erases and writes only modified 4 KiB sectors, and verifies `patch0..patch3` before exiting with the scaler still halted in ISP mode.
 
-4. **Power-cycle the monitor completely:**
-   Unplug AC power (or turn off at the power brick) for 10 seconds so both the 8051 PM controller and AEON scaler cold-boot from SPI flash.
+2. **Independent post-write verification (still in ISP mode — DO NOT power-cycle yet):**
+   Run an explicit verify pass (`-v` verifies only included layout regions):
+   ```bash
+   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49,noreset=1 -c "GD25Q128C" \
+     -l layouts/flash_patch.layout \
+     -i patch0 -i patch1 -i patch2 -i patch3 \
+     -v dump/gd25q128c_patched_allports.bin
+   ```
+   - **If Step 1 or Step 2 reports ANY error (NACK, erase failure, or verify mismatch):**
+     **DO NOT power-cycle the monitor!** The scaler is still in ISP mode and reachable on `0x49`. Either retry Step 1 or immediately roll back to stock:
+     ```bash
+     sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49,noreset=1 -c "GD25Q128C" \
+       -l layouts/flash_patch.layout \
+       -i patch0 -i patch1 -i patch2 -i patch3 \
+       -N -w dump/gd25q128c_stock_rollback.bin
+     ```
+     Confirm `VERIFIED.` before releasing ISP mode.
 
-5. **Post-flash verification:**
+3. **Release ISP mode and cold-boot the monitor (only after `VERIFIED.`):**
+   Send a clean probe without `noreset=1` (triggers `MSTARDDC_SPI_RESET`), then unplug AC power (or turn off at the power brick) for 10 seconds so both the 8051 PM51 controller and AEON scaler cold-boot from SPI flash:
+   ```bash
+   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49 -c "GD25Q128C"
+   ```
+
+4. **Post-flash functional verification:**
    - Confirm monitor boots normally and OSD displays properly.
    - Switch monitor to HDMI, then from the Linux host connected on DP (`/dev/i2c-9`):
      ```bash
@@ -172,8 +223,8 @@ Crucially, **`0x000000..0x010fff` (8051 boot stub + AEON Stage-1/Stage-2 bootloa
 
 ## 5. Risk Assessment & Recovery (Unbricking)
 
-- **Main risk:** If an I2C transfer drops mid-erase/write or `0x11014`/`0x1e36b0` fails verification on reboot, Stage-1/Stage-2 bootloader halts in an infinite loop before starting the main application (meaning no display output and no `0x49` DDC ISP bridge if ISP init sits in AP or Stage-2 loops before enabling it).
-- **Why recovery is straightforward:** Because `0x000000..0x010fff` is untouched and you have a verified stock dump (`first2mb.bin`), unbricking only requires opening the monitor rear shell, clipping a **CH341A** (3.3 V!) SPI programmer onto the **`GD25Q128C`** IC, and flashing back either `first2mb.bin` (`0x000000..0x1fffff`) or just `layouts/flash_patch.layout` from stock `first2mb.bin`.
+- **Main risk:** If power is lost mid-write or the monitor is power-cycled while `0x11014`/`0x1e36b0` fails verification, Stage-2 bootloader (`FUN_00005e80`) retries infinitely before starting the main application (meaning no display output and no `0x49` DDC ISP bridge if ISP init runs in AP). Keeping `noreset=1` until `VERIFIED.` eliminates rebooting into a bad flash on any recoverable I2C error.
+- **Why hardware recovery is straightforward:** Because `0x000000..0x010fff` (bootloader) and `0x3d0000..0x3fffff` (calibration/NVRAM) are untouched and you have verified stock backups (`first2mb.bin` and `nvram_calib_3d0000_3fffff.bin`), unbricking only requires opening the monitor rear shell, clipping a **CH341A** (3.3 V!) SPI programmer onto the **`GD25Q128C`** IC, and flashing back `layouts/flash_patch.layout` (or `0x000000..0x1fffff`) from stock `gd25q128c_stock_rollback.bin` using `-N` (never full-erasing `0x3d0000..0x3fffff`).
 - **Voltage warning:** `GD25Q128C` is a **3.3 V** SPI flash chip (ensure any CH341A programmer has the 3.3 V mod or level shifter, and disconnect AC power while clipped in-circuit; desolder/lift VCC or use low-drive mode if the board back-powers the scaler rail).
 
 ---

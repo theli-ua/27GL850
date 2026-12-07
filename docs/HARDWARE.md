@@ -23,7 +23,7 @@ This document records the hardware and flash/firmware layout reverse-engineered 
 | :--- | :--- | :--- |
 | **USB 3.0 Hub IC** | TI `TUSB8041` | Realtek `RTS5411` (`0bda:5411` USB 3.0 / `0bda:0411` USB 2.0 via `lsusb`) |
 | **Internal Firmware Version** | `V3.18` | `V3.3` (`MS_IMG_INFO` model `27GL850_GN88A`, build `2021-09-07 18:22:00`) |
-| **Bootloader String** | — | `MST9U5 BGA D32133e 16 0000000` (`Mar 15 2021 14:32:24`) |
+| **Bootloader String** | — | `MST9U5 BGA D32133e 16 0000000` (`Mar 15 2021 14:32:24` at `0x004fe6`, header tag `14:33:11` at `0x00ffc0`) |
 | **SPI Flash IC** | 2 MiB (`25Q16`-class) | GigaDevice `GD25Q128C` (16 MiB = `0x1000000` bytes) |
 
 > [!NOTE]
@@ -36,7 +36,7 @@ This document records the hardware and flash/firmware layout reverse-engineered 
 - **SoC / Scaler:** MStar `MST9U5` BGA (`0x00ff00`: `MST9U5 BGA D32133e 16 0000000`).
 - **Dual-CPU Design:**
   - **AEON 32-bit little-endian RISC core** (OpenRISC-derived variable-length 16/24/32/48-bit ISA; executes `MAIN_00031080.bin` at DRAM base `0x00200000`).
-  - **8051 co-processor** (PM/standby stub stored at flash `0x000000..0x001fff` and helper blocks at `0x011030..0x022030`).
+  - **8051 co-processor** (PM/standby stub stored at flash `0x000000..0x001fff` and PM51 standby firmware at `0x011080..0x022029`).
 
 ### I2C DDC Bus Architecture
 Probing the DisplayPort AUX-to-I2C bridge (`/dev/i2c-9`) with `i2cdetect -y 9`—**even while the monitor's active input is switched away to HDMI**—shows all three standard DDC targets responding:
@@ -60,26 +60,37 @@ Probing the DisplayPort AUX-to-I2C bridge (`/dev/i2c-9`) with `i2cdetect -y 9`�
 
 ## 3. SPI Flash Memory Map (`GD25Q128C`, 16 MiB)
 
-Only the first **1,980,084 bytes (`0x000000..0x1e36b3`)** contain firmware data. Spot checks across 24 sectors from `0x200000` to `0xffffff` confirmed the entire remaining 14 MiB is erased `0xFF`.
+The main firmware image occupies **`0x000000..0x1e36b3`** (1,980,084 bytes). Static analysis of `MAIN_00031080.bin` (`DAT_003e61a8 == 1`, `FUN_0028b7fd`, `FUN_0028ba33`, `FUN_0028c1c2`, `FUN_0028be0e`, `FUN_0028bff8`, `FUN_0028e5fc`, `FUN_00273a9f`, and `FUN_00299c26` `case 0xf8`) shows that the firmware also stores **live factory calibration LUTs, factory data, and wear-leveled user/OSD NVRAM in upper SPI flash at `0x3d0000..0x3fffff` (192 KiB, just below 4 MiB)**—a range missed by coarse upper-flash spot checks.
+
+> [!CAUTION]
+> **Never full-erase the `GD25Q128C` or flash an image without `-l layouts/flash_patch.layout`.** Erasing `0x3d0000..0x3fffff` destroys factory color-calibration LUTs, factory data (`0x3fe000`), and OSD NVRAM.
 
 | Flash Offset Range | Size | Description |
 | :--- | :--- | :--- |
 | `0x000000 .. 0x001fff` | 8 KiB | 8051 standby/boot stub |
-| `0x002000 .. 0x00ff3f` | ~55.8 KiB | AEON Stage-1 (`FUN_00002000`) + Stage-2 (`0x005c1c..0x0063b3`) bootloader; version/chip string at `0x00ff00` |
-| `0x00ff40 .. 0x00ffff` | 192 B | Bootloader padding (`0xFF`) |
-| `0x010000 .. 0x010fdf` | ~4 KiB | `CodaTag` / dual-image slot header (`0x010000`: checked by `FUN_00002000` for value `0x11` or `1` to select backup offset `0xbf0000`, otherwise `0x000000`) |
+| `0x002000 .. 0x00ff3f` | ~55.8 KiB | AEON Stage-1 (`FUN_00002376` / `FUN_00002000`) + Stage-2 (`0x005c1c..0x0063b3`) bootloader; chip string at `0x00ff00` |
+| `0x00ff40 .. 0x00ffff` | 192 B | Zero-padded (`0x00`) bootloader header trailer with build date/time (`Mar 15 2021` / `14:33:11`) at `0x00ffc0..0x00ffd4` |
+| `0x010000 .. 0x010fdf` | ~4 KiB | `CodaTag` / dual-image slot header (`0x010000`: `0x00` in stock; valid values `0x00`/`0x01`/`0x10`/`0x11`, where `(tag & 0xf) == 1` selects backup slot `0xbf0000` and `0` selects primary `0x000000`) |
 | `0x010fe0 .. 0x010fff` | 32 B | Build tags: `MSVC0000S3` + `SBT_YYMMDD00536735000` |
-| `0x011000 .. 0x01102f` | 48 B | **Chunk & CRC table** (see §4) |
-| `0x011030 .. 0x022030` | ~68 KiB | Additional 8051 co-processor code blocks |
-| `0x022031 .. 0x03107f` | ~60 KiB | Reserved / `0xFF` padding |
+| `0x011000 .. 0x01107f` | 128 B | **Chunk & CRC table** (`0x011000..0x01102f`, see §4) + flags (`0x011060..0x011067`) |
+| `0x011080 .. 0x022029` | ~68 KiB | 8051 PM51 standby firmware (shares the `0x011000..0x011fff` 4 KiB erase sector with the chunk table; base `0x011080` programmed by Stage-1 `FUN_00002000`) |
+| `0x02202a .. 0x03107f` | ~60 KiB | Reserved / `0xFF` padding |
 | `0x031080 .. 0x03307f` | 8 KiB | Uncompressed AP prefix (contains `MS_IMG_INFO` at `0x032180`) |
 | `0x033080 .. 0x03487f` | 6 KiB | `BIN_PACKAGE` table (`count = 10`, magic `54 45 4c 09 58 33 69 00`) |
 | `0x034880 .. 0x174ed4` | ~1,282 KiB | **Raw DEFLATE stream** (`wbits=-15`) of `MAIN_00031080.bin[0x3800:]` |
-| `0x174ed5 .. 0x174eda` | 6 B | 4-byte LE uncompressed body length (`0x002d2b40`) + 2 trailing bytes (`51 ff` in stock; `00 00` valid) |
+| `0x174ed5 .. 0x174eda` | 6 B | 4-byte LE uncompressed body length (`0x002d2b40`) + 2 trailing bytes (`51 ff` in stock; `00 00` valid and unread by Stage-2) |
 | `0x174edb .. 0x19ffff` | ~172 KiB | Zero-filled slack space before `BIN_PACKAGE` assets (`0x00`) |
-| `0x1a0008 .. 0x1e36af` | ~270 KiB | 10 `BIN_PACKAGE` asset blobs (fonts/icons/EDIDs/OSD resources; ends with `55 aa ab cd 00 00 bb b7` at `0x1e36a8`) |
+| `0x1a0000 .. 0x1e36af` | ~270 KiB | `BIN_PACKAGE` header (`0x1a0000..0x1a0007`) + 10 asset blobs (`0x1a0008..0x1e36af`: fonts/icons/EDIDs/OSD resources; ends with `55 aa ab cd 00 00 bb b7` at `0x1e36a8`) |
 | `0x1e36b0 .. 0x1e36b3` | 4 B | **Full-image CRC-32** (`0xd286e7fe`, **big-endian** MSB-first over `0x000000..0x1e36af`) |
-| `0x1e36b4 .. 0xffffff` | ~14 MiB | Unused flash (`0xFF`) |
+| `0x1e36b4 .. 0x3cffff` | ~1.9 MiB | Unused flash (`0xFF`) |
+| `0x3d0000 .. 0x3effff` | 128 KiB | Factory calibration / LUT slots `0..8` (`FUN_00273a9f`, `FUN_0028e5fc`) |
+| `0x3f0000 .. 0x3f5fff` | 24 KiB | Calibration gamma / color-matrix tables (`FUN_0028e5fc` slots `0xc..0xe`) |
+| `0x3fa000 .. 0x3fbfff` | 8 KiB | Wear-leveled primary NVRAM bank (`8 × 0x400` slots, magic `0x74`, checksum at `+0x3fe`) |
+| `0x3fc000 .. 0x3fcfff` | 4 KiB | NVRAM backup bank (`FUN_0028be0e`: `0x3fc000` + `0x3fc800`) |
+| `0x3fd000 .. 0x3fdfff` | 4 KiB | Direct NVRAM region (`0x680..0x7ff` -> `0x3fd000..0x3fd17f`) |
+| `0x3fe000 .. 0x3fefff` | 4 KiB | Factory data block (readable via LG `0x50` subcommand `0xF8`) |
+| `0x3ff000 .. 0x3fffff` | 4 KiB | Wear-leveled secondary NVRAM bank (`8 × 0x80` slots, magic `0x74`, checksum at `+0x7e`) |
+| `0x400000 .. 0xffffff` | 12 MiB | Unused flash (`0xFF`; dual-image backup slot offset `0xbf0000` unused on stock) |
 
 ---
 
@@ -122,11 +133,12 @@ Note the **endianness difference** between the two stored CRCs:
 2. **Full-Image CRC (`0x1e36b0`):** Stored **big-endian**, calculated over `fw[0x000000 : 0x1e36b0]`. Appending this big-endian 4-byte word causes `crc32_msb(fw[0x000000 : 0x1e36b4]) == 0`.
 
 ### Bootloader Verification Flow (`0x002000..0x0063b3`)
-1. **Stage-1 (`FUN_00002000`):** Reads `CodaTag` at `0x10000` to pick active flash base (`0x000000` or backup `0xbf0000`). Reads `MERGE_END` (`0x11020`), runs BDMA CRC-32 over `[0 : MERGE_END + 4]` expecting `0`, and jumps to Stage-2 (`0x005c1d`).
-2. **Stage-2 (`0x005e80..0x0063b3`):**
+1. **Stage-1 (`FUN_00002376` -> `FUN_00002000`):** Reads `CodaTag` at `0x10000` twice to pick active flash base (`0x000000` for `0x00`/`0x10` or backup `0xbf0000` for `0x01`/`0x11`). When `CodaTag` is valid (`0x00` in stock), Stage-1 skips the dual-image fallback full-CRC check (`FUN_00003e06` over `[0 : MERGE_END + 4]` expecting `0`), configures the PM51 8051 base (`0x011080`), copies Stage-2 (`0x005c1c`, size `0x4ebc`) to DRAM `0x01000100`, and jumps to it. Keeping the full-image CRC at `0x1e36b0` valid is still required so the fallback CRC path passes if ever invoked.
+2. **Stage-2 (`0x005c1c` -> `FUN_00005e80`):**
    - Verifies compression magic `be ad de` at `AP_START + 0x1147` (`0x321c7`).
-   - Runs BDMA CRC-32 over `[AP_START : AP_END]` and compares against LE value at `0x11014` (**infinite-loops on mismatch**).
-   - Copies `[AP_START : AP_END]` into DRAM (`0x00200000..0x002037ff` + compressed payload at `0x00203800` or scratch DRAM), reads 4-byte uncompressed length at `AP_END - 6` (`0x002d2b40`), raw-inflates the DEFLATE stream into DRAM `0x00203800..0x004d633f`, and jumps to `0x00200100` (which zeros `.bss` `0x004d6340..0x0052fb50` and boots the firmware).
+   - Runs BDMA CRC-32 over `[AP_START : AP_END]` and compares against the LE value at `0x11014` (**retries infinitely on mismatch**).
+   - Copies `[AP_START : AP_START + 0x3800]` directly into DRAM `0x00200000..0x002037ff` and copies `align_up(AP_LEN - 0x3800, 16)` bytes from `AP_START + 0x3800` into scratch DRAM `0x01100000`.
+   - Reads `AP_LEN` from DRAM `0x0020114a` (`MS_IMG_INFO`), reads the 4-byte LE uncompressed length from `AP_END - 6` (`0x002d2b40`; the final 2 bytes at `AP_END - 2` are never read), raw-inflates (`wbits = -15`, `Z_FINISH`, using 10 MiB scratch heap `0x02100000..0x02b00000`) into DRAM `0x00203800..0x004d633f`, and jumps to `0x00200100` (which invalidates I/D caches, zeros `.bss` `0x004d6340..0x0052fb50`, and boots `FUN_0026d93f`).
 
 ### Extracted `BIN_PACKAGE` Assets (`0x033080` / `0x1a0008..0x1e36af`)
 Unpacking the stock image yields `MAIN_00031080.bin` (`2,974,528` bytes) plus 10 `BIN_PACKAGE` entries:
