@@ -108,11 +108,11 @@ What the script updates automatically:
 - `full_crc = 0x92cfc69a` (stored BE at `0x1e36b0`)
 
 ### Dry-Run Checks Already Passed
-- **`extract_mstar` round-trip:** Unpacking `27gl850_fw_patched_allports.bin` yields a decompressed `MAIN_00031080.bin[0x3800:]` matching byte-for-byte.
+- **`extract_mstar` round-trip:** Unpacking `first2mb_patched_allports.bin` yields a decompressed `MAIN_00031080.bin[0x3800:]` matching byte-for-byte.
 - **Ghidra 12.2 AEON audit (`pyghidra`):**
   - Disassembled & decompiled `0x00203800` cleanly (`FUN_00295f5b(0); FUN_00295f5b(1); FUN_00295f5b(2); return 4;`), matching stock AEON 4-byte stack-frame prologue/epilogue (`FUN_00223675`).
   - Confirmed zero real xrefs into `0x00203800..0x00203fff` (Ghidra's lone speculative xref at `0x0036ebc3` is the ASCII string `" > \0"` = `0x00203e20`).
-  - Confirmed Stage-1 (`FUN_00002376` / `FUN_00002000`) and Stage-2 (`0x005c1c` / `FUN_00005e80`) bootloader behavior, including `CodaTag == 0x00`, BDMA CRC-32 checks, raw DEFLATE (`wbits = -15`, `Z_FINISH`), and unused 2-byte trailer at `AP_END - 2`.
+  - Confirmed Stage-1 (`FUN_00002376` / `FUN_00002000`) and Stage-2 (`0x005c1d` / `FUN_00005e80`) bootloader behavior, including `CodaTag == 0x00`, BDMA CRC-32 checks, raw DEFLATE (`wbits = -15`, `Z_FINISH`), and unused 2-byte trailer at `AP_END - 2`.
   - Confirmed message-queue callback `FUN_002ae7a6` (`DAT_004db99c`) synchronously copies all 4 payload bytes into the 20-entry ring buffer at `0x004dbbfc` (safe for stack buffers).
 - **Bootloader Stage-1 & Stage-2 simulation:** Verified both `crc32_msb(fw[:0x1e36b4]) == 0` and `crc32_msb(fw[0x31080:ap_end]) == ap_crc`, `be ad de` magic, clean raw `inflate` EOF, and byte-for-byte preservation of bootloader (`0x000000..0x010fff`), `BIN_PACKAGE` (`0x1a0000..0x1e36af`), and upper flash (`0x1e36b4..`).
 
@@ -135,78 +135,102 @@ Crucially:
 
 ### Pre-Flash Safety Checklist
 > [!CAUTION]
-> **Do NOT flash over DisplayPort AUX, and NEVER omit `-l layouts/flash_patch.layout` or `-N`.**
-> 1. **Use HDMI DDC only:** Connect an HDMI cable from your Linux host to **HDMI 1** or **HDMI 2**, switch the monitor to that HDMI input, and identify its bus (`/dev/i2c-X`) via `ddcutil detect`.
-> 2. **Stop DDC polling daemons:** Stop KDE PowerDevil DDC brightness service, `ddcutil-service`, `ddccontrol`, or any background scripts that touch `/dev/i2c-*`. Do not hotplug displays or open display settings during flashing.
-> 3. **Verify SPI write protection is off:**
+> **Do NOT flash over DisplayPort AUX, and NEVER omit `-l`, `-i`, or `-N`.**
+> 1. **Use HDMI DDC only & set explicit binary path:** Connect an HDMI cable from your Linux host to **HDMI 1** or **HDMI 2**, switch the monitor to that HDMI input, and identify its bus (`/dev/i2c-X`) via `ddcutil detect`. Because `sudo` resets `PATH` via `secure_path`, set `FLASHROM` to the full path of your `mstarddc_spi`-enabled `flashrom` binary:
 >    ```bash
->    sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49 -c "GD25Q128C" --wp-status
+>    FLASHROM=/path/to/flashrom   # e.g. /usr/sbin/flashrom or .../flashrom/builddir/flashrom
+>    I2C_DEV=/dev/i2c-8           # replace with your HDMI DDC bus
 >    ```
->    Confirm protection is disabled (if enabled, run `--wp-disable` first).
-> 4. **Verify dual-read backups off-box:** Confirm you have two identical SHA-256 reads of `dump/first2mb.bin` (passing both CRC-32 checks) **plus** `dump/nvram_calib_3d0000_3fffff.bin` stored safely off the machine.
-> 5. **Prepare BOTH the 16 MiB patched image AND a 16 MiB stock rollback image** before entering ISP mode:
+> 2. **Stop DDC polling daemons & disable host power management:** Stop KDE PowerDevil DDC brightness service, `ddcutil-service`, `ddccontrol`, or any background scripts touching `/dev/i2c-*`. Disable host suspend, screen-lock DPMS sleep, and GPU runtime PM for the full **~10–15+ minute** flashing window, and do not hotplug displays or open display settings.
+> 3. **Verify dual-read backups off-box:** Confirm you have two identical SHA-256 reads of `dump/first2mb.bin` (passing both CRC-32 checks) **plus** `dump/nvram_calib_3d0000_3fffff.bin` stored safely off the machine.
+> 4. **Generate per-region patched & stock rollback slices (no 16 MiB `0xFF`-padded image needed):**
+>    Using `--region-dir` emits a dynamically computed `flash_patch.layout` (safe across different `zlib` implementations whose compressed size could shift `patch2`'s upper bound) plus exact `patch0..patch3.bin` and `stock_patch0..stock_patch3.bin` slices. Because `-w` is invoked with **no** global 16 MiB image file, `flashrom` aborts immediately if `-l` is ever accidentally omitted—eliminating the risk of overwriting `0x3d0000..0x3fffff` with `0xFF`.
 >    ```bash
->    # 16 MiB patched image
 >    python3 scripts/patch_and_repack.py \
 >      dump/first2mb.bin \
->      dump/gd25q128c_patched_allports.bin \
->      --pad-size 0x1000000 \
->      --layout-out dump/flash_patch_generated.layout
+>      dump/first2mb_patched_allports.bin \
+>      --region-dir dump/flash_regions
 >
->    # Confirm generated layout matches layouts/flash_patch.layout exactly!
->    diff -u layouts/flash_patch.layout dump/flash_patch_generated.layout
->
->    # 16 MiB stock rollback image (exact stock 0x000000..0x1fffff padded to 16 MiB)
->    python3 -c '
->    d = open("dump/first2mb.bin", "rb").read()
->    assert len(d) == 0x200000
->    open("dump/gd25q128c_stock_rollback.bin", "wb").write(d + b"\xff" * (0x1000000 - len(d)))
->    '
+>    # Inspect whether the generated layout matches the reference layout (patch2 upper bound can vary slightly by zlib version)
+>    diff -u layouts/flash_patch.layout dump/flash_regions/flash_patch.layout || true
 >    ```
->    *(If you already have a full 16 MiB `stock_16mb.bin`, passing it as `<input_fw>` preserves `0x1e36b4..0xffffff` intact automatically.)*
+>    *(If your workflow requires a 16 MiB full image for an external programmer, pass `--pad-size 0x1000000` only when paired with `-l`, or splice `dump/nvram_calib_3d0000_3fffff.bin` into `0x3d0000..0x3fffff`.)*
 
-### Step-by-Step Flashing Procedure (`-N` + `noreset=1` Safe Workflow)
+### Step-by-Step Flashing Procedure (`-N` + `noreset=1` + 4 KiB Canary Workflow)
 
 > [!IMPORTANT]
-> **Why `-N` (`--noverify-all`) and `noreset=1` are mandatory:**
-> - **Without `-N`**, `flashrom` reads the **entire 16 MiB chip** before writing AND reads the **entire 16 MiB chip again** after writing (~50+ minutes over 100 kHz I2C, massively amplifying I2C NACK risk). With `-N`, `flashrom` reads, erases, writes, and verifies **only** the 4 included regions (`1,296 KiB`, ~4–5 minutes).
-> - **With `noreset=1`**, `flashrom` keeps the scaler halted in ISP mode after exiting (and `mstarddc_spi` also auto-disables reset on I2C errors). This lets you independently verify the flash—and **immediately roll back to stock while still in ISP mode** if anything fails—before the scaler ever reboots.
+> **Why `-N`, `noreset=1`, and the 4 KiB canary test are mandatory:**
+> - **Without `-N`**, `flashrom` reads the **entire 16 MiB chip** before writing AND reads the **entire 16 MiB chip again** after writing (~50+ minutes over 100 kHz I2C). With `-N`, `flashrom` operates only on the 4 included regions (`1,296 KiB`), which still performs **4 passes** (pre-read + post-erase blank-check readback + page writes + post-write verify ≈ **5.1 MiB** of I2C traffic, plus **1.27 MiB** in Step 3 `-v`) taking **~10–15+ minutes** at 100 kHz I2C.
+> - **With `noreset=1`**, `flashrom` keeps the scaler halted in ISP mode between commands (and `mstarddc_spi` auto-disables reset on any I2C error), allowing independent verification and immediate in-ISP rollback before ever rebooting.
+> - **Why run the 4 KiB canary first:** Dumping only uses 5-byte I2C writes (`default_spi_read`), whereas flashing uses `default_spi_write_256` (`max_data_write = 256`), sending **261-byte** I2C writes (`0x10` + `0x02` + 3-byte addr + 256 data). Testing a single unused erased 4 KiB sector (`0x200000:0x200fff`, safely between the 2 MiB firmware and `0x3d0000` calibration/NVRAM) proves 261-byte page programming and 4 KiB erase work on your GPU HDMI I2C controller *before* erasing `patch0` (`0x011000`).
 
-1. **Write ONLY `patch0..patch3` while holding ISP mode (`-N` + `noreset=1`):**
-   Replace `/dev/i2c-X` with the active HDMI DDC bus:
+1. **Enter ISP mode and verify SPI write protection is disabled (`noreset=1` avoids a reset right before writing):**
    ```bash
-   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49,noreset=1 -c "GD25Q128C" \
-     -l layouts/flash_patch.layout \
-     -i patch0 -i patch1 -i patch2 -i patch3 \
-     -N -w dump/gd25q128c_patched_allports.bin
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" --wp-status
    ```
-   `flashrom` reads `patch0..patch3`, erases and writes only modified 4 KiB sectors, and verifies `patch0..patch3` before exiting with the scaler still halted in ISP mode.
+   Confirm `Protection mode: disabled` (if enabled, clear with `--wp-disable` using `noreset=1`).
 
-2. **Independent post-write verification (still in ISP mode — DO NOT power-cycle yet):**
+2. **4 KiB 261-byte I2C write/erase canary test on unused `0x200000:0x200fff` (recommended):**
+   ```bash
+   # 2a. Read 0x200000..0x200fff and verify it is 100% erased (0xFF) before touching it
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
+     -l layouts/canary_test.layout -i canary:dump/canary_orig.bin -r
+   python3 -c 'd = open("dump/canary_orig.bin", "rb").read(); assert d == b"\xff" * 0x1000, "0x200000 is not erased 0xFF — abort canary!"'
+
+   # 2b. Program a 4 KiB pattern (proves 261-byte I2C page write + verify on your HDMI adapter)
+   python3 -c 'open("dump/canary_pattern.bin", "wb").write(bytes([i & 0xff for i in range(0x1000)]))'
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
+     -l layouts/canary_test.layout -i canary:dump/canary_pattern.bin -N -w
+
+   # 2c. Restore 0x200000..0x200fff back to 0xFF (proves 4 KiB 0x20 erase + clean restoration)
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
+     -l layouts/canary_test.layout -i canary:dump/canary_orig.bin -N -w
+   ```
+   If Step 2b fails (e.g. GPU I2C controller rejects 261-byte writes), **stop here** and release ISP mode cleanly (Step 5)—zero firmware sectors were touched!
+
+3. **Write ONLY the patched regions while holding ISP mode (`-N` + `noreset=1`, per-region slices):**
+   ```bash
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
+     -l dump/flash_regions/flash_patch.layout \
+     -i patch0:dump/flash_regions/patch0.bin \
+     -i patch1:dump/flash_regions/patch1.bin \
+     -i patch2:dump/flash_regions/patch2.bin \
+     -i patch3:dump/flash_regions/patch3.bin \
+     -N -w
+   ```
+   `flashrom` reads only the included regions, erases modified blocks (4 KiB `0x20` on `patch0`/`patch1`/`patch3`; aligned 4/32/64 KiB `0x20`/`0x52`/`0xD8` strictly clipped inside `patch2`), writes, and verifies before exiting with the scaler still halted in ISP mode.
+
+4. **Independent post-write verification (still in ISP mode — DO NOT power-cycle yet):**
    Run an explicit verify pass (`-v` verifies only included layout regions):
    ```bash
-   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49,noreset=1 -c "GD25Q128C" \
-     -l layouts/flash_patch.layout \
-     -i patch0 -i patch1 -i patch2 -i patch3 \
-     -v dump/gd25q128c_patched_allports.bin
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
+     -l dump/flash_regions/flash_patch.layout \
+     -i patch0:dump/flash_regions/patch0.bin \
+     -i patch1:dump/flash_regions/patch1.bin \
+     -i patch2:dump/flash_regions/patch2.bin \
+     -i patch3:dump/flash_regions/patch3.bin \
+     -v
    ```
-   - **If Step 1 or Step 2 reports ANY error (NACK, erase failure, or verify mismatch):**
-     **DO NOT power-cycle the monitor!** The scaler is still in ISP mode and reachable on `0x49`. Either retry Step 1 or immediately roll back to stock:
+   - **If Step 3 or Step 4 reports ANY error (NACK, erase failure, or verify mismatch):**
+     **DO NOT power-cycle the monitor!** The scaler is still in ISP mode and reachable on `0x49`. Either retry Step 3 or immediately roll back to stock using the per-region stock slices:
      ```bash
-     sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49,noreset=1 -c "GD25Q128C" \
-       -l layouts/flash_patch.layout \
-       -i patch0 -i patch1 -i patch2 -i patch3 \
-       -N -w dump/gd25q128c_stock_rollback.bin
+     sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" \
+       -l dump/flash_regions/flash_patch.layout \
+       -i patch0:dump/flash_regions/stock_patch0.bin \
+       -i patch1:dump/flash_regions/stock_patch1.bin \
+       -i patch2:dump/flash_regions/stock_patch2.bin \
+       -i patch3:dump/flash_regions/stock_patch3.bin \
+       -N -w
      ```
      Confirm `VERIFIED.` before releasing ISP mode.
 
-3. **Release ISP mode and cold-boot the monitor (only after `VERIFIED.`):**
+5. **Release ISP mode and cold-boot the monitor (only after `VERIFIED.`):**
    Send a clean probe without `noreset=1` (triggers `MSTARDDC_SPI_RESET`), then unplug AC power (or turn off at the power brick) for 10 seconds so both the 8051 PM51 controller and AEON scaler cold-boot from SPI flash:
    ```bash
-   sudo flashrom -p mstarddc_spi:dev=/dev/i2c-X:49 -c "GD25Q128C"
+   sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49" -c "GD25Q128C"
    ```
 
-4. **Post-flash functional verification:**
+6. **Post-flash functional verification:**
    - Confirm monitor boots normally and OSD displays properly.
    - Switch monitor to HDMI, then from the Linux host connected on DP (`/dev/i2c-9`):
      ```bash
@@ -224,7 +248,7 @@ Crucially:
 ## 5. Risk Assessment & Recovery (Unbricking)
 
 - **Main risk:** If power is lost mid-write or the monitor is power-cycled while `0x11014`/`0x1e36b0` fails verification, Stage-2 bootloader (`FUN_00005e80`) retries infinitely before starting the main application (meaning no display output and no `0x49` DDC ISP bridge if ISP init runs in AP). Keeping `noreset=1` until `VERIFIED.` eliminates rebooting into a bad flash on any recoverable I2C error.
-- **Why hardware recovery is straightforward:** Because `0x000000..0x010fff` (bootloader) and `0x3d0000..0x3fffff` (calibration/NVRAM) are untouched and you have verified stock backups (`first2mb.bin` and `nvram_calib_3d0000_3fffff.bin`), unbricking only requires opening the monitor rear shell, clipping a **CH341A** (3.3 V!) SPI programmer onto the **`GD25Q128C`** IC, and flashing back `layouts/flash_patch.layout` (or `0x000000..0x1fffff`) from stock `gd25q128c_stock_rollback.bin` using `-N` (never full-erasing `0x3d0000..0x3fffff`).
+- **Why hardware recovery is straightforward:** Because `0x000000..0x010fff` (bootloader) and `0x3d0000..0x3fffff` (calibration/NVRAM) are untouched and you have verified stock backups (`first2mb.bin` and `nvram_calib_3d0000_3fffff.bin`), unbricking only requires opening the monitor rear shell, clipping a **CH341A** (3.3 V!) SPI programmer onto the **`GD25Q128C`** IC, and flashing back the per-region stock slices (`dump/flash_regions/flash_patch.layout` + `-i patchN:stock_patchN.bin -N -w`)—never full-erasing `0x3d0000..0x3fffff`.
 - **Voltage warning:** `GD25Q128C` is a **3.3 V** SPI flash chip (ensure any CH341A programmer has the 3.3 V mod or level shifter, and disconnect AC power while clipped in-circuit; desolder/lift VCC or use low-drive mode if the board back-powers the scaler rail).
 
 ---
@@ -287,6 +311,7 @@ With bit `14` enabled, `FUN_00299079` maps `0x90 -> 0` (HDMI-1), `0x91 -> 1` (HD
 ```
 
 ### Runtime Behavior & Repack Dry-Run Impact
+- **No-op OSD dismissal:** `FUN_002971e3` queues Close OSD (`msg 0x80`, `sub=0`) *before* dispatching `case 0x60`, so sending `setvcp 60` for the already-active port skips `FUN_002a8001` modeset/blanking as intended but still closes an open OSD.
 - **Asynchronous queue timing:** `FUN_002ae667` drains queued OSD/system messages (`FUN_002ae55b`) *before* polling DDC (`FUN_002ac721`), so message `0x60` executes on the next main-loop iteration.
 - **Recommended `ddcutil` flag (`--noverify`):** `ddcutil setvcp 60` sends a verification `getvcp 60` (`FUN_0029759e` -> `FUN_002a4265`) ~50 ms after writing; pass `--noverify` in case `FUN_002a4265` has not yet updated or the host's active DP link retrains during switch.
 - **15 s no-signal auto-switch timer:** `FUN_002a8001` -> `FUN_002a7e38` arms 15 s timer `0xe` (`&LAB_002ae946` -> `0x002ad245` -> `FUN_002a19a3`), which auto-switches away if the target port has no active video signal and Auto Input Switch is enabled.

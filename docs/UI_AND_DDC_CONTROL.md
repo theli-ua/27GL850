@@ -72,7 +72,7 @@ Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0
 | `0x69` | **Color Temp (Kelvin)** | `16-bit` (e.g. `0x1964` = `6500` K) | `ddcutil setvcp 69 0x1964` | Dispatches OSD message `0x80` (`sub=8` -> `FUN_00296d8a`). Step table in `FUN_0029759e` spans `4000K..10000K`. |
 | `0x62` | **Headphone/Audio Volume** | `0` – `100` | `ddcutil setvcp 62 40` | `FUN_00296a2a`, triggers OSD bar update (`msg 0x80`, `sub=1` -> volume/OSD). |
 | `0x8D` | **Audio Mute** | `1` = Mute, `2` = Unmute (`0` toggles) | `ddcutil setvcp 8D 2` | `FUN_002969d6`. |
-| `0xD6` | **Power Mode (DPMS)** | `0x01` = On, `0x04` = Standby/Off, `0x05` = Power Off | `ddcutil setvcp D6 0x04` | `FUN_00297059`. |
+| `0xD6` | **Power Mode (DPMS)** | `0x01` = On, `0x04` = Standby/Off (`0x05` is ignored by firmware) | `ddcutil setvcp D6 0x04` | `FUN_002969b7` (`case 0xD6` at `0x002972fa`; `0x05` returns early). |
 
 ### Resets (`0x04`, `0x05`, `0x08`)
 - `ddcutil setvcp 04 1`: **Factory Reset** (`FUN_002958b8` — resets picture, input/PIP, and OSD settings; blocked if `iVar3 + 0x295 != 0`).

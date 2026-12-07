@@ -7,12 +7,14 @@ This document explains how to safely dump the 16 MiB `GD25Q128C` SPI flash from 
 ## 1. Prerequisites & Transport Selection
 
 ### Build `flashrom` with `mstarddc_spi`
-Use a `flashrom` build that includes the `mstarddc_spi` programmer (Linux I2C-to-SPI bridge targeting MStar's `0x49` ISP address):
+Use a `flashrom` build that includes the `mstarddc_spi` programmer (Linux I2C-to-SPI bridge targeting MStar's `0x49` ISP address). Because `sudo` resets `PATH` via `secure_path`, set an explicit `FLASHROM` path (either `$(command -v flashrom)` if installed system-wide or `/path/to/flashrom/builddir/flashrom`):
 
 ```bash
+FLASHROM=/path/to/flashrom   # e.g. /usr/sbin/flashrom or .../flashrom/builddir/flashrom
+
 # Verify programmer & chip support
-flashrom --version
-flashrom -L | grep -i -E "mstar|GD25Q128C"
+"$FLASHROM" --version
+"$FLASHROM" -L | grep -i -E "mstar|GD25Q128C"
 ```
 
 Ensure `i2c-dev` is loaded (`sudo modprobe i2c-dev`) and you have read/write permissions on `/dev/i2c-*`.
@@ -32,7 +34,7 @@ Before touching `/dev/i2c-*` with `mstarddc_spi`, **stop any desktop services th
 Probe first without reading or writing, and check SPI write-protection status (replace `8` with your HDMI I2C bus number from `ddcutil detect` or `i2cdetect -l`):
 
 ```bash
-sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C" --wp-status
+sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C" --wp-status
 ```
 
 Expected detection on this 2022 `27GL850_GN88A` unit:
@@ -61,7 +63,7 @@ for spec in \
   "chunk3:c3_160000_1fffff.bin"; do
   region="${spec%%:*}"
   out="${spec#*:}"
-  sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \
+  sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \
     -l ../layouts/dump_first2mb.layout -i "${region}:${out}" -r
 done
 
@@ -78,11 +80,11 @@ sha256sum first2mb.bin
 Firmware reverse-engineering confirms that factory calibration LUTs (`0x3d0000..0x3f5fff`), wear-leveled OSD NVRAM (`0x3fa000..0x3fdfff`, `0x3ff000..0x3fffff`), and factory data (`0x3fe000`) live in upper SPI flash just below 4 MiB. Back up these 192 KiB while still in ISP mode, then exit ISP mode cleanly:
 
 ```bash
-sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \
+sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \
   -l ../layouts/dump_nvram_calib.layout -i nvram_calib:nvram_calib_3d0000_3fffff.bin -r
 
 # Release ISP mode and reset scaler (no noreset=1)
-sudo flashrom -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C"
+sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C"
 ```
 
 ### Step 3: Optional Upper-Flash Spot Check (`0x200000..0xffffff`)

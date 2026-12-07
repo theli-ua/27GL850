@@ -275,6 +275,9 @@ def main() -> None:
     parser.add_argument("--pad-size", type=lambda x: int(x, 0), default=0,
                         help="Pad output with 0xFF to size (default: preserve input_fw size)")
     parser.add_argument("--layout-out", help="Optional path to write flashrom 4KB sector layout for changed regions")
+    parser.add_argument("--region-dir",
+                        help="Optional directory to emit per-region flash_patch.layout, patchN.bin, and stock_patchN.bin "
+                             "(eliminates needing a 16 MiB 0xFF-padded image)")
     parser.add_argument("--extract-mstar", help="Optional path to extract_mstar binary for extra verification")
     args = parser.parse_args()
 
@@ -289,6 +292,17 @@ def main() -> None:
     if args.main_bin:
         with open(args.main_bin, "rb") as f:
             main_bin = bytearray(f.read())
+        ap_start, _, _, ap_end = struct.unpack_from("<4I", orig_fw, 0x11000)
+        expected_uncomp_len = struct.unpack_from("<I", orig_fw, ap_end - 6)[0]
+        expected_main_len = AP_HDR_LEN + expected_uncomp_len
+        if len(main_bin) != expected_main_len:
+            raise SystemExit(
+                f"--main-bin size mismatch: got {len(main_bin):#x}, expected {expected_main_len:#x}"
+            )
+        if bytes(main_bin[:AP_HDR_LEN]) != orig_fw[ap_start : ap_start + AP_HDR_LEN]:
+            raise SystemExit(
+                "--main-bin 0x3800-byte header does not match input_fw[0x31080:0x34880] — refusing to patch"
+            )
     else:
         main_bin = decompress_main(orig_fw)
 
@@ -339,6 +353,25 @@ def main() -> None:
         with open(args.layout_out, "w", encoding="ascii") as lf:
             for idx, (s, e) in enumerate(ranges):
                 lf.write(f"{s:06x}:{e:06x} patch{idx}\n")
+
+    if args.region_dir:
+        os.makedirs(args.region_dir, exist_ok=True)
+        layout_path = os.path.join(args.region_dir, "flash_patch.layout")
+        with open(layout_path, "w", encoding="ascii") as lf:
+            for idx, (s, e) in enumerate(ranges):
+                lf.write(f"{s:06x}:{e:06x} patch{idx}\n")
+                rlen = e - s + 1
+                p_slice = out_bytes[s : min(e + 1, len(out_bytes))]
+                if len(p_slice) < rlen:
+                    p_slice += b"\xff" * (rlen - len(p_slice))
+                s_slice = orig_fw[s : min(e + 1, len(orig_fw))]
+                if len(s_slice) < rlen:
+                    s_slice += b"\xff" * (rlen - len(s_slice))
+                with open(os.path.join(args.region_dir, f"patch{idx}.bin"), "wb") as pf:
+                    pf.write(p_slice)
+                with open(os.path.join(args.region_dir, f"stock_patch{idx}.bin"), "wb") as sf:
+                    sf.write(s_slice)
+        print(f"Wrote per-region layout & patch/stock slices to: {args.region_dir}")
 
     if args.extract_mstar:
         with tempfile.TemporaryDirectory() as tmpd:

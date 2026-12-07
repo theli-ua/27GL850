@@ -68,7 +68,7 @@ The main firmware image occupies **`0x000000..0x1e36b3`** (1,980,084 bytes). Sta
 | Flash Offset Range | Size | Description |
 | :--- | :--- | :--- |
 | `0x000000 .. 0x001fff` | 8 KiB | 8051 standby/boot stub |
-| `0x002000 .. 0x00ff3f` | ~55.8 KiB | AEON Stage-1 (`FUN_00002376` / `FUN_00002000`) + Stage-2 (`0x005c1c..0x0063b3`) bootloader; chip string at `0x00ff00` |
+| `0x002000 .. 0x00ff3f` | ~55.8 KiB | AEON Stage-1 (`FUN_00002376` / `FUN_00002000`) + Stage-2 (`0x005c1d..0x0063b3`) bootloader; chip string at `0x00ff00` |
 | `0x00ff40 .. 0x00ffff` | 192 B | Zero-padded (`0x00`) bootloader header trailer with build date/time (`Mar 15 2021` / `14:33:11`) at `0x00ffc0..0x00ffd4` |
 | `0x010000 .. 0x010fdf` | ~4 KiB | `CodaTag` / dual-image slot header (`0x010000`: `0x00` in stock; valid values `0x00`/`0x01`/`0x10`/`0x11`, where `(tag & 0xf) == 1` selects backup slot `0xbf0000` and `0` selects primary `0x000000`) |
 | `0x010fe0 .. 0x010fff` | 32 B | Build tags: `MSVC0000S3` + `SBT_YYMMDD00536735000` |
@@ -133,8 +133,8 @@ Note the **endianness difference** between the two stored CRCs:
 2. **Full-Image CRC (`0x1e36b0`):** Stored **big-endian**, calculated over `fw[0x000000 : 0x1e36b0]`. Appending this big-endian 4-byte word causes `crc32_msb(fw[0x000000 : 0x1e36b4]) == 0`.
 
 ### Bootloader Verification Flow (`0x002000..0x0063b3`)
-1. **Stage-1 (`FUN_00002376` -> `FUN_00002000`):** Reads `CodaTag` at `0x10000` twice to pick active flash base (`0x000000` for `0x00`/`0x10` or backup `0xbf0000` for `0x01`/`0x11`). When `CodaTag` is valid (`0x00` in stock), Stage-1 skips the dual-image fallback full-CRC check (`FUN_00003e06` over `[0 : MERGE_END + 4]` expecting `0`), configures the PM51 8051 base (`0x011080`), copies Stage-2 (`0x005c1c`, size `0x4ebc`) to DRAM `0x01000100`, and jumps to it. Keeping the full-image CRC at `0x1e36b0` valid is still required so the fallback CRC path passes if ever invoked.
-2. **Stage-2 (`0x005c1c` -> `FUN_00005e80`):**
+1. **Stage-1 (`FUN_00002376` -> `FUN_00002000`):** Reads `CodaTag` at `0x10000` twice to pick active flash base (`0x000000` for `0x00`/`0x10` or backup `0xbf0000` for `0x01`/`0x11`). When `CodaTag` is valid (`0x00` in stock), Stage-1 skips the dual-image fallback full-CRC check (`FUN_00003e06` over `[0 : MERGE_END + 4]` expecting `0`), configures the PM51 8051 base (`0x011080`), copies Stage-2 (`0x005c1d`, size `0x4ebc`) to DRAM `0x01000100`, and jumps to it. Keeping the full-image CRC at `0x1e36b0` valid is still required so the fallback CRC path passes if ever invoked.
+2. **Stage-2 (`0x005c1d` -> `FUN_00005e80`):**
    - Verifies compression magic `be ad de` at `AP_START + 0x1147` (`0x321c7`).
    - Runs BDMA CRC-32 over `[AP_START : AP_END]` and compares against the LE value at `0x11014` (**retries infinitely on mismatch**).
    - Copies `[AP_START : AP_START + 0x3800]` directly into DRAM `0x00200000..0x002037ff` and copies `align_up(AP_LEN - 0x3800, 16)` bytes from `AP_START + 0x3800` into scratch DRAM `0x01100000`.
