@@ -19,37 +19,42 @@ i2cdetect -y 9
 
 > [!NOTE]
 > - `detect` does not take `--bus`; run `ddcutil detect --verbose` directly.
-> - On **unpatched stock firmware**, DDC/CI (`0x37`) and LG `0x50` packets are only polled by the firmware for the **currently active input** (`FUN_002ac721`). Once patched with [scripts/patch_and_repack.py](../scripts/patch_and_repack.py), commands sent over an inactive DP or HDMI port are accepted normally (e.g., to switch back to DP while viewing HDMI).
+> - On **unpatched stock firmware**, DDC/CI (`0x37`, both `0x51` MCCS and `0x50` LG proprietary packets) is only polled by the firmware for the **currently active input** (`FUN_002ac721`). Once patched with [scripts/patch_and_repack.py](../scripts/patch_and_repack.py), commands sent over an inactive DP or HDMI port are accepted normally.
 
 ### Firmware Capabilities String (`0x003f563f`)
-The monitor's base template at `0x003f563f` (with `FUN_002985b9` substituting `model(27GL850/GN88A)` and pruning board-specific items) is:
+The monitor's base template at `0x003f563f` starts with `model(WK95U)`. While `FUN_002888d1` constructs `"27GL850/GN88A"` (length `13`), `FUN_002985b9` only overwrites the 5-byte `WK95U` slot if `strlen < 8`, so live `ddcutil capabilities` retains `model(WK95U)` (verified live on `/dev/i2c-9`):
 
 ```text
-(prot(monitor)type(lcd)model(27GL850/GN88A)cmds(01 02 03 0C E3 F3)vcp(02 04 05 08 10 12 14(05 08 0B ) 16 18 1A 52 60(03 11 12 0F 10 ) AC AE B2 B6 C0 C6 C8 C9 D6(01 04) DF 62 8D F4 F5(01 02 03 04) F6(00 01 02) 4D 4E 4F 15(01 06 11 13 14 15 18 19 20 22 23 24 28 29 32 48) F7(00 01 02 03) F8(00 01) F9 E4 E5 E6 E7 E8 E9 EA EB EF FA(00 01) FD(00 01) FE(00 01 02) FF)mccs_ver(2.1)mswhql(1))
+(prot(monitor)type(lcd)model(WK95U)cmds(01 02 03 0C E3 F3)vcp(02 04 05 08 10 12 14(05 08 0B ) 16 18 1A 52 60(03 11 12 0F 10 ) AC AE B2 B6 C0 C6 C8 C9 D6(01 04) DF 62 8D F4 F5(01 02 03 04) F6(00 01 02) 4D 4E 4F 15(01 06 11 13 14 15 18 19 20 22 23 24 28 29 32 48) F7(00 01 02 03) F8(00 01) F9 E4 E5 E6 E7 E8 E9 EA EB EF FA(00 01) FD(00 01) FE(00 01 02) FF)mccs_ver(2.1)mswhql(1))
 ```
 
 ---
 
 ## 2. Input Source Switching (`VCP 0x60`)
 
-Handled by `FUN_00296833` (Set) and `case 0x60` in `FUN_0029759e` (Get):
+Reading and writing `VCP 0x60` are asymmetric on stock `27GL850_GN88A` (`V3.3`) firmware:
 
-| Value | Input Port | Internal Index | `ddcutil` Command |
-| :--- | :--- | :--- | :--- |
-| `0x0f` (`15`) | **DisplayPort (DP-1)** | `4` | `ddcutil --bus=9 setvcp 60 0x0f` |
-| `0x11` (`17`) | **HDMI 1** | `0` | `ddcutil --bus=9 setvcp 60 0x11` |
-| `0x12` (`18`) | **HDMI 2** | `1` | `ddcutil --bus=9 setvcp 60 0x12` |
-| `0x10` (`16`) | DP-2 (unused on 27GL850) | `8` (remapped) | — |
+### Reading Active Input (`getvcp 60` — Works on Stock)
+Handled by `case 0x60` in `FUN_0029759e` -> `FUN_002a4265`:
 
-Read the active input source:
+| `getvcp 60` Value | Input Port | `FUN_002a4265` Index |
+| :--- | :--- | :--- |
+| `0x0f` (`15`) | **DisplayPort (DP-1)** | `4` |
+| `0x11` (`17`) | **HDMI 1** | `0` |
+| `0x12` (`18`) | **HDMI 2** | `1` |
+
 ```bash
 ddcutil --bus=9 getvcp 60
 ```
 
-**Firmware gating (`FUN_00296833`) — input switching is ignored if:**
-- PBP/PIP is active (`FUN_002a3dd6() != 0`),
-- Factory/aging lock flag `iVar1 + 0x295 == 1`, or
-- 1ms Motion Blur Reduction is active (`FUN_0029459f(4) == 1`) and switching to DP/HDMI-2 targets disallowed by that check.
+### Stock Firmware Bug: `setvcp 60` Is Miswired to Aspect Ratio (`FUN_00296833`)
+Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0x60` (`0x00297412`) calls `FUN_00296833(SL)`, which **changes Aspect Ratio, not Input Source**:
+- Values `0..4` are remapped (`0->4, 1->0, 2->1, 3->2, 4->3`) and written via `FUN_002934df(0, mode)` / `FUN_0029d3f4(0, mode)` (gated on `FUN_002a3dd6() == 0`, factory lock `iVar1 + 0x295 != 1`, and 1ms MBR `FUN_0029459f(4)`).
+- Any value `>= 5`—including `0x0f` (`15`), `0x11` (`17`), and `0x12` (`18`)—**fails `if (param_1 < 5)` and is silently ignored**.
+
+> [!IMPORTANT]
+> - On **stock firmware**, use **OSD Quick-Select key injection (`VCP 0xF0`)** (see §6) to switch inputs over DDC.
+> - To make `ddcutil setvcp 60 <0x0f|0x11|0x12>` (or `0x50` `setvcp F4`) switch inputs directly, see the researched immediate-switch patch extensions in [docs/PATCH_AND_FLASH_PLAN.md](PATCH_AND_FLASH_PLAN.md#6-research-immediate-input-switch-patch-extensions-0x50-f4--vcp-0x60).
 
 ---
 
@@ -167,12 +172,25 @@ In `FUN_002971e3`, writing a 16-bit value `0xHHLL` (`SH = high byte`, `SL = low 
 
 ### Virtual Key Codes (`VCP 0xF0`, `SH = 0x04`, `SL = key` -> `FUN_002ad532`)
 When `SH = 0x04`, the firmware posts message `0x10` into the OSD window stack (`FUN_002af4f5` -> active window, or `FUN_002ad532` when OSD is closed):
+- `0x0B` (`0x040B`): Open **Quick Input Select** menu (`FUN_002ae7a6(0, 0xa0, &0)` -> `FUN_002c2f14` / `FUN_002c308a`, when no OSD is open)
+- `0x06` (`0x0406`): Menu **Down / Next** (in Input Select `FUN_002c308a`: cycles `(cur + 1) % 3` across `0`: HDMI-1 -> `1`: HDMI-2 -> `2`: DP-1)
+- `0x07` (`0x0407`): Menu **Up / Prev** (in Input Select `FUN_002c308a`: cycles `(cur - 1) % 3` across `2`: DP-1 -> `1`: HDMI-2 -> `0`: HDMI-1)
 - `0x43` (`0x0443`): Open main Settings OSD (`FUN_002b5f1f()`)
-- `0x44` (`0x0444`): Open/toggle Joystick Quick Menu (`FUN_002bd3df()`)
+- `0x44` (`0x0444`): When OSD is closed: open Joystick Quick Menu (`FUN_002bd3df()`). Inside Input Select (`FUN_002c308a`): **confirm highlighted input** (`FUN_002a8001`) and close OSD (`FUN_002af4d3()`).
 - `0x40` / `0x41` (`0x0440` / `0x0441`): Quick action / navigation keys (when OSD closed: Game Mode / Crosshair / Quick Menu depending on model flag `FUN_00288698`; when OSD open: forwarded to focused menu widget)
 - `0x08` / `0x09` (`0x0408` / `0x0409`): Power / standby button event
 - `0xAA` (`0x04AA`): Toggle / open quick control (`FUN_002c0900(0)`)
 - `0x5B` (`0x045B`): Dismiss/exit (`FUN_002af4d3()`)
+
+**Stock Firmware Input-Switching Workaround (`VCP 0xF0` Quick-Select):**
+Because `FUN_002c2f14` initializes the Quick Input menu highlight to the current port (`FUN_002a724e(0, ...)` -> `0`: HDMI-1, `1`: HDMI-2, `2`: DP-1) and `FUN_002c308a` wraps cleanly in both directions (`0x0406` forward, `0x0407` backward), you can switch from `getvcp 60` (`cur`) to any target input on stock firmware:
+
+```bash
+# Example: switch from DP-1 (port 2) to HDMI-1 (port 0) — 1 step forward (wraps 2 -> 0)
+ddcutil --bus=9 --noverify setvcp F0 0x040B   # Open Input Select (closes any open OSD first)
+ddcutil --bus=9 --noverify setvcp F0 0x0406   # Next input (wraps DP-1 -> HDMI-1)
+ddcutil --bus=9 --noverify setvcp F0 0x0444   # Confirm and switch
+```
 
 **OSD Lock (`VCP 0xCA`):**
 - `ddcutil setvcp CA 1` locks the physical joystick OSD; `ddcutil setvcp CA 2` unlocks it.
@@ -195,7 +213,7 @@ From `case -0x51` (`0xAF`) in `FUN_0029759e` and `FUN_002971e3`:
 
 ## 8. LG Proprietary `0x50` Protocol (`FUN_00299c26`)
 
-When the DDC receiver (`FUN_00295f5b`) gets a packet whose first byte is **`0x50`** (instead of standard DDC/CI `0x51`), it invokes **`FUN_00299c26`** (used by LG OnScreen Control & factory tools). Key subcommands (`packet[3]`):
+When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose **source-address byte (`packet[0]`) is `0x50`** (instead of standard DDC/CI `0x51`), it invokes **`FUN_00299c26`** (used by LG OnScreen Control & factory tools). With `ddcutil`, pass `--i2c-source-addr=0x50 --noverify` (e.g. `ddcutil --bus=9 --i2c-source-addr=0x50 --noverify setvcp ...`, live-verified with `0xE3`). Key subcommands (`packet[3]`):
 
 | Subcmd | Purpose | Details |
 | :--- | :--- | :--- |
@@ -206,11 +224,11 @@ When the DDC receiver (`FUN_00295f5b`) gets a packet whose first byte is **`0x50
 | `0xCA` | Query model string | Calls `FUN_002888d1` (`27GL850/GN88A`), sends 10-byte reply |
 | `0xCC` | Status / sync flags | Replies with 2-byte status |
 | `0xD0..0xDF` | Read/Write Picture Mode NVRAM slots `1..8` | `FUN_00293f59` / `FUN_002939fc` |
-| `0xE3` | Read power/lock status | Replies `[0x85, status, 0, 0, 0]` |
+| `0xE3` | Read power/lock status | Replies `[0x85, status, 0, 0, 0]` (live-verified on DP-1 while inactive) |
 | `0xE4` | Save calibration / picture state | Dispatches `msg 0x60` (`0xE4`) |
 | `0xE5/0xE6/0xE7` (via VCP `0xE6/0xE7`) | 3D LUT / 1D Gamma upload | `FUN_00298cd0` / `FUN_00298eae` (hardware calibration) |
 | `0xF0` | **Factory Reset** (`FUN_002958b8()`) | Dispatches `msg 0x60` (`0xF0`) — avoid sending accidentally! |
-| `0xF4` | **Switch Active Input** | Selects port index via `FUN_002a6f57(SL)` -> `FUN_002a8001` |
+| `0xF4` | **Switch Active Input** (**Blocked on stock**) | Calls `FUN_00299470(SL, SH, 0xf4, &buf)` (`0x90`->`0` HDMI-1, `0x91`->`1` HDMI-2, `0xd0`->`2` DP-1 via `FUN_00299079`), queuing `msg 0x60` -> `FUN_002a6f57` -> `FUN_002a8001`. **Returns early on stock `27GL850_GN88A`** because model ID `14` (`0x0e` from `FUN_00287758`) is not in bitmask `0x003dbffe`. *(Note: unlike `27GP850` V3.06 `FUN_002b7c5a`, `27GL850_GN88A` `0x002a5607` does **not** have the stack-overwrite bug.)* |
 | `0xF8` | Read flash/EEPROM debug block | Reads `0x50` bytes at `0x3fe000 + offset` |
 | `0xB2` | Full-white burn-in/test pattern | `SL != 0` sets brightness 100 + white screen for 5s |
 

@@ -52,9 +52,9 @@ Probing the DisplayPort AUX-to-I2C bridge (`/dev/i2c-9`) with `i2cdetect -y 9`â€
 | 7-bit I2C Addr | Function |
 | :--- | :--- |
 | `0x30` | E-DDC segment pointer |
-| `0x37` | Standard DDC/CI (`MCCS` VCP get/set/capabilities) |
+| `0x37` | Standard DDC/CI (`MCCS`, source-address byte `0x51`) **and** LG proprietary OnScreen Control (`0x50` source-address byte via `ddcutil --i2c-source-addr=0x50`; dispatched by `FUN_00295f5b` -> `FUN_00299c26`) |
 | `0x49` | MStar ISP / SPI flash bridge (unlocked by writing `"MSTAR"`; used by `flashrom -p mstarddc_spi` over HDMI/VGA/DVI DDC) |
-| `0x50` | EDID EEPROM **and** LG proprietary OnScreen Control protocol (`0x50` packet header in `FUN_00295f5b` -> `FUN_00299c26`) |
+| `0x50` | EDID EEPROM (read-only 256-byte EDID; *not* the LG `0x50` command address â€” `0x50` is DDC packet byte 0 on I2C slave `0x37`) |
 
 ---
 

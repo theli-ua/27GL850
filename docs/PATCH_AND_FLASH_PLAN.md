@@ -41,7 +41,11 @@ Channel mapping in `DAT_003cf014` (stride `0xac`):
 Because `FUN_00295f5b(ch)` checks the per-channel RX buffer (`FUN_002737bd(ch)`), processes DDC/CI (`0x51` -> `FUN_0029759e` / `FUN_002971e3` / `FUN_002985b9`) or LG `0x50` (`FUN_00299c26`), replies on the **same `ch`**, and clears that channel's buffer (`FUN_0027373b(1, ch)`), polling `ch = 0, 1, 2` unconditionally makes every port respond even when inactive.
 
 > [!NOTE]
-> When `FUN_002971e3` handles `VCP 0x60` (`FUN_00296833`), it always switches the primary display window (`FUN_002934df(0, port)` / `FUN_0029d3f4(0, port)`) regardless of which `ch` delivered the packet. Thus `ddcutil --bus=9 setvcp 60 0x0f` over inactive DP-1 switches the monitor back to DP-1.
+> `FUN_00295f5b` handles both standard `0x51` DDC/CI and LG `0x50` packets on any polled channel. However, on `27GL850_GN88A` (`V3.3`), **neither `setvcp 60` nor `0x50` `0xF4` switches inputs on stock firmware**:
+> - `FUN_002971e3` `case 0x60` calls `FUN_00296833`, which sets **Aspect Ratio** (`0..4`) and ignores `0x0f`/`0x11`/`0x12`.
+> - `FUN_00299c26` `case 0xf4` calls `FUN_00299470`, which rejects model ID `14` (`0x0e`) via bitmask `0x003dbffe`.
+>
+> With only the base `FUN_002ac721` patch, use `VCP 0xF0` Quick-Select keys (`0x040B` / `0x0406` / `0x0407` / `0x0444`) over inactive DP-1 to switch back. To support direct immediate switching via `setvcp 60` and `0x50` `setvcp F4`, see **§6** below.
 
 ---
 
@@ -155,8 +159,13 @@ Crucially, **`0x000000..0x010fff` (8051 boot stub + AEON Stage-1/Stage-2 bootloa
    - Confirm monitor boots normally and OSD displays properly.
    - Switch monitor to HDMI, then from the Linux host connected on DP (`/dev/i2c-9`):
      ```bash
-     ddcutil --bus=9 getvcp 60          # Should now return 0x11 or 0x12 instead of timing out!
-     ddcutil --bus=9 setvcp 60 0x0f     # Should switch the monitor back to DP-1!
+     ddcutil --bus=9 getvcp 60                     # Should now return 0x11 or 0x12 instead of timing out!
+     # Base FUN_002ac721-only patch: switch via VCP 0xF0 Quick-Select (e.g. HDMI-1 -> DP-1 = 1 step up)
+     ddcutil --bus=9 --noverify setvcp F0 0x040B
+     ddcutil --bus=9 --noverify setvcp F0 0x0407
+     ddcutil --bus=9 --noverify setvcp F0 0x0444
+     # Or, if the §6 immediate-switch extensions are applied:
+     ddcutil --bus=9 --noverify setvcp 60 0x0f
      ```
 
 ---
@@ -166,3 +175,70 @@ Crucially, **`0x000000..0x010fff` (8051 boot stub + AEON Stage-1/Stage-2 bootloa
 - **Main risk:** If an I2C transfer drops mid-erase/write or `0x11014`/`0x1e36b0` fails verification on reboot, Stage-1/Stage-2 bootloader halts in an infinite loop before starting the main application (meaning no display output and no `0x49` DDC ISP bridge if ISP init sits in AP or Stage-2 loops before enabling it).
 - **Why recovery is straightforward:** Because `0x000000..0x010fff` is untouched and you have a verified stock dump (`first2mb.bin`), unbricking only requires opening the monitor rear shell, clipping a **CH341A** (3.3 V!) SPI programmer onto the **`GD25Q128C`** IC, and flashing back either `first2mb.bin` (`0x000000..0x1fffff`) or just `layouts/flash_patch.layout` from stock `first2mb.bin`.
 - **Voltage warning:** `GD25Q128C` is a **3.3 V** SPI flash chip (ensure any CH341A programmer has the 3.3 V mod or level shifter, and disconnect AC power while clipped in-circuit; desolder/lift VCC or use low-drive mode if the board back-powers the scaler rail).
+
+---
+
+## 6. Research: Immediate Input-Switch Patch Extensions (`0x50` `0xF4` & `VCP 0x60`)
+
+The following two extensions have been reverse-engineered and verified via Ghidra AEON disassembly/decompilation and full repack dry-run, though they are **not yet enabled in [scripts/patch_and_repack.py](../scripts/patch_and_repack.py)**.
+
+### Extension A: Enable LG `0x50` `setvcp F4` (2-Byte Mask Fix at `0x0029949c`)
+In `FUN_00299470`, the model ID check reads `FUN_00287758()` (`DAT_003e4204 & 0x7f` = `14` / `0x0e`, initialized in `FUN_002891a3` to `0x98e`) and tests `(1 << id) & 0x003dbffe`. Bit `14` (`0x4000`) is `0`, so writes to `0x50` `0xF4` return immediately.
+
+- **Original (`0x0029949c`):** `c8 c6 bf fe` -> `bg.ori r6, r6, 0xbffe` (mask `0x003dbffe`)
+- **Patched (`0x0029949c`):** `c8 c6 ff fe` -> `bg.ori r6, r6, 0xfffe` (mask `0x003dfffe`, bit `14` set)
+
+With bit `14` enabled, `FUN_00299079` maps `0x90 -> 0` (HDMI-1), `0x91 -> 1` (HDMI-2), `0xd0 -> 2` (DP-1), and `0xd1/0xd2 -> 3`, queuing message `0x60` (`{0xf4, SH, port}`) into `FUN_002a305c` -> `0x002a5607` -> `FUN_002a6f57` -> `FUN_002a8001`.
+- **Command:** `ddcutil --bus=9 --i2c-source-addr=0x50 --noverify setvcp F4 <0x90|0x91|0xd0>`
+- **No active-port guard:** `FUN_00299470` queues `0x60` unconditionally; sending `0x50` `0xF4` for the currently active port re-runs `FUN_002a8001` (modeset blanking + 15 s timer).
+
+### Extension B: Fix Standard `0x51` `setvcp 60` (`0x00297412` + 86-Byte Cave at `0x00203820`)
+`FUN_002971e3` `case 0x60` (`0x00297412`, the sole caller of `FUN_00296833`, preceded by `bt.mov r3, r13` with zero-extended `SL` and automatic OSD close when `FUN_002989b2() == 0`) can be redirected into the free zero-filled cave immediately following the 32-byte all-ports stub (`0x00203820..0x00203fff` is 100% zero):
+
+- **Callsite (`0x00297412`):** `e7 ff e8 42` (`bg.jal 0x00296833`) -> `e7 ed 88 1c` (`bg.jal 0x00203820`)
+
+**86-byte AEON stub at `0x00203820..0x00203875`:**
+- Maps MCCS input codes: `0x11 -> 0` (HDMI-1), `0x12 -> 1` (HDMI-2), `0x0f -> 2` (DP-1).
+- Any other value (e.g. `0..4` for Aspect Ratio) tail-calls `0x00296833` (`bg.j 0x00296833`) with `r3` preserved.
+- Reads active win0 port byte `*(uint8_t*)0x004dbb5c` (populated by `FUN_002a721e`) and returns immediately if `port` is already active (avoiding redundant re-sync).
+- Otherwise writes `{0xf4, 0x00, port, 0x00}` on stack and calls `FUN_002a305c(0x60, sp)`.
+
+```asm
+00203820: c0 60 02 20      bg.sfeqi r3, 0x11
+00203824: 20 00 55         bn.bf    0x00203839      ; HDMI-1
+00203827: c0 60 02 40      bg.sfeqi r3, 0x12
+0020382b: 20 00 49         bn.bf    0x0020383d      ; HDMI-2
+0020382e: c0 60 01 e0      bg.sfeqi r3, 0x0f
+00203832: 20 00 3d         bn.bf    0x00203841      ; DP-1
+00203835: e4 12 5f fd      bg.j     0x00296833      ; fallback: Aspect Ratio (0..4)
+00203839: 98 e0            bt.movi  r7, 0x0
+0020383b: 90 08            bt.j     0x00203843
+0020383d: 98 e1            bt.movi  r7, 0x1
+0020383f: 90 04            bt.j     0x00203843
+00203841: 98 e2            bt.movi  r7, 0x2
+00203843: c0 c0 09 c1      bg.movhi r6, 0x4e
+00203847: fc c6 bb 5c      bg.addi  r6, r6, -0x44a4 ; r6 = 0x004dbb5c (active win0 port)
+0020384b: 10 c6 00         bn.lbz   r6, 0x0(r6)
+0020384e: d4 c7 01 32      bg.beq   r6, r7, 0x00203874
+00203852: 9c 38            bt.addi  r1, -0x8
+00203854: 0d 21 04         bn.sw    0x4(r1), r9
+00203857: 50 c0 f4         bn.ori   r6, r0, 0xf4
+0020385a: 18 c1 00         bn.sbz   0x0(r1), r6
+0020385d: 18 01 01         bn.sbz   0x1(r1), r0
+00203860: 18 e1 02         bn.sbz   0x2(r1), r7
+00203863: 18 01 03         bn.sbz   0x3(r1), r0
+00203866: 50 60 60         bn.ori   r3, r0, 0x60
+00203869: 88 81            bt.mov   r4, r1
+0020386b: e4 13 ef e2      bg.jal   0x002a305c
+0020386f: 0d 21 06         bn.lwz   r9, 0x4(r1)
+00203872: 9c 28            bt.addi  r1, 0x8
+00203874: 85 29            bt.jr    r9
+```
+
+### Runtime Behavior & Repack Dry-Run Impact
+- **Asynchronous queue timing:** `FUN_002ae667` drains queued OSD/system messages (`FUN_002ae55b`) *before* polling DDC (`FUN_002ac721`), so message `0x60` executes on the next main-loop iteration.
+- **Recommended `ddcutil` flag (`--noverify`):** `ddcutil setvcp 60` sends a verification `getvcp 60` (`FUN_0029759e` -> `FUN_002a4265`) ~50 ms after writing; pass `--noverify` in case `FUN_002a4265` has not yet updated or the host's active DP link retrains during switch.
+- **15 s no-signal auto-switch timer:** `FUN_002a8001` -> `FUN_002a7e38` arms 15 s timer `0xe` (`&LAB_002ae946` -> `0x002ad245` -> `FUN_002a19a3`), which auto-switches away if the target port has no active video signal and Auto Input Switch is enabled.
+- **Combined dry-run repack (all-ports + Extension A + Extension B):**
+  - `ap_len = 0x143588`, `ap_end = 0x174608`, `ap_crc = 0x44d8768f`, `full_crc = 0x92a2e2a4`.
+  - Bootloader Stage-1/Stage-2 CRC simulation passes, and changed 4 KiB flash sectors stay **identical** to [layouts/flash_patch.layout](../layouts/flash_patch.layout) (`011000:011fff`, `032000:032fff`, `034000:174fff`, `1e3000:1e3fff`; `1,296 KiB` total).

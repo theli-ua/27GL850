@@ -8,9 +8,10 @@ The primary goal is to **control input sources (`VCP 0x60`) and monitor UI/setti
 
 By default on stock firmware:
 - When you switch away from DisplayPort (e.g. from `DP-1` on Linux to `HDMI-1` on another machine), the MST9U5 DP AUX bridge stays electrically responsive (`0x30`, `0x37`, and `0x50` still ACK on `/dev/i2c-9`), **but the firmware's main DDC polling loop (`FUN_002ac721`) only polls the currently active display input channel** (plus optional PIP and an unused channel 4).
-- As a result, `ddcutil setvcp 60 0x0f` sent over an inactive input times out and cannot switch the monitor back.
+- As a result, `ddcutil` commands sent over an inactive input time out and cannot switch the monitor back.
+- **Stock input-switch quirks:** Even on the active input, stock `27GL850_GN88A` (`V3.3`) does **not** switch inputs via standard `setvcp 60` (`FUN_00296833` is miswired to Aspect Ratio `0..4`) or LG `0x50` subcommand `0xF4` (`FUN_00299470` blocks model ID `14` = `0x0e` via bitmask `0x003dbffe`). On stock firmware, input switching requires virtual OSD Quick-Select key injection (`VCP 0xF0`: `0x040B` / `0x0406` / `0x0407` / `0x0444`).
 
-The reverse-engineered firmware patch in this repository updates `FUN_002ac721` to poll all physical input DDC channels (`0` = DP, `1` = HDMI-2, `2` = HDMI-1, `4` = HID/I2C) regardless of which source is active.
+The implemented firmware patch in [scripts/patch_and_repack.py](scripts/patch_and_repack.py) updates `FUN_002ac721` to poll all physical input DDC channels (`0` = DP, `1` = HDMI-2, `2` = HDMI-1, `4` = HID/I2C) regardless of which source is active. See [docs/PATCH_AND_FLASH_PLAN.md](docs/PATCH_AND_FLASH_PLAN.md) for the additional researched immediate-switch patch extensions (`0x50` `0xF4` at `0x0029949c` and `VCP 0x60` at `0x00297412` + `0x00203820`).
 
 > [!WARNING]
 > **Hardware Revision Warning:** LG shipped at least two distinct hardware revisions under the `27GL850` name:
@@ -34,7 +35,10 @@ The reverse-engineered firmware patch in this repository updates `FUN_002ac721` 
 
 ## Quick Summary of Key Addresses
 
-- **I2C addresses on DDC:** `0x30` (E-DDC segment), `0x37` (DDC/CI), `0x49` (MStar ISP/SPI flash bridge via `"MSTAR"` unlock), `0x50` (EDID EEPROM / LG OnScreen Control protocol).
+- **I2C addresses on DDC:** `0x30` (E-DDC segment), `0x37` (DDC/CI `0x51` and LG OnScreen Control `0x50` via source-address byte 0 / `--i2c-source-addr=0x50`), `0x49` (MStar ISP/SPI flash bridge via `"MSTAR"` unlock), `0x50` (EDID EEPROM).
 - **Occupied SPI flash:** `0x000000..0x1e36b3` (1,980,084 bytes) on a 16 MiB `GD25Q128C`; `0x1e36b4..0xffffff` is `0xFF`.
 - **Decompressed AEON image (`MAIN_00031080.bin`):** Loaded at DRAM `0x00200000` (2,974,528 bytes = `0x2d6340`).
-- **Inactive-DDC fix:** Redirect `bg.jal 0x00288868` at `0x002ac764` to a 32-byte stub at `0x00203800` that calls `FUN_00295f5b` for channels `0`, `1`, `2`, and returns `4` for the original `bg.jal 0x00295f5b` at `0x002ac768`.
+- **Inactive-DDC fix (implemented):** Redirect `bg.jal 0x00288868` at `0x002ac764` to a 32-byte stub at `0x00203800` that calls `FUN_00295f5b` for channels `0`, `1`, `2`, and returns `4` for the original `bg.jal 0x00295f5b` at `0x002ac768`.
+- **Immediate input-switch extensions (researched & verified in Ghidra/repack dry-run):**
+  - `0x50` `0xF4`: Patch `0x0029949c` (`bf fe` -> `ff fe`) so model ID `14` (`0x0e`) passes `FUN_00299470` (`0x003dbffe` -> `0x003dfffe`).
+  - `VCP 0x60`: Redirect `0x00297412` to an 86-byte stub at `0x00203820` mapping `0x11`/`0x12`/`0x0f` -> msg `0x60` (`0xf4`) with active-port guard (`0x004dbb5c`), falling back to `FUN_00296833` for Aspect Ratio (`0..4`).
