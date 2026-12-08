@@ -86,13 +86,23 @@ This is a firmware RX-buffer layout difference verified in `FUN_0020c3e6`, `FUN_
 
 ### 4. Volatility Across Power Cycles & Standby
 - **AC power cycle:** Immediately clears DRAM; the bootloader reloads stock `MAIN_00031080.bin` from SPI flash.
-- **Deep DPMS standby:** The 8051 PM51 co-processor may power-gate and cold-restart AEON on standby wake (clearing RAM patches; requires empirical testing on live hardware).
+- **Deep sleep / DPMS standby (CONFIRMED on hardware):** After the monitor entered deep sleep overnight, all RAM patches were gone (stock behavior restored). The PM51 8051 cold-restarts AEON on wake and the bootloader re-inflates stock firmware from SPI. Re-inject after every deep-sleep wake or power cycle (e.g. from a udev/DRM hotplug or resume hook that runs [scripts/ram_patch.py](../scripts/ram_patch.py) over the HDMI bus).
 - **Choosing between RAM patching and SPI flashing:**
   - **Live testbed (recommended first step):** Test the exact binary patches from [docs/PATCH_AND_FLASH_PLAN.md](PATCH_AND_FLASH_PLAN.md) in DRAM over HDMI first, with zero risk of bricking.
   - **Permanent flashless operation:** Works without touching SPI flash if a host maintains an HDMI DDC connection to re-inject the patches after power cycles/wakes.
   - **DisplayPort-only hosts:** Because `0xCC` cannot be delivered over DP AUX, a DP-only host cannot re-inject RAM patches after a power cycle; persistent operation on a DP-only setup still requires SPI flashing ([docs/PATCH_AND_FLASH_PLAN.md](PATCH_AND_FLASH_PLAN.md)).
 
 ---
+
+## 3b. Hardware-Verified Status
+
+| Patch | Applied via RAM over HDMI | Result |
+| :--- | :--- | :--- |
+| Inactive-DDC polling (`0x00203800` cave + `0x002ac764` hook) | yes | **Works** - DDC/CI is answered on inactive input channels |
+| `0x50` `0xF4` direct source switch (`0x0029949e` `bf` -> `ff`) | yes | **Works** - `ddcutil --i2c-source-addr=0x50 --noverify setvcp F4 0x90/0x91/0xd0` switches input |
+| `VCP 0x60` stub (`0x00203820` + `0x00297412`) | no | untested |
+
+Caveats: `getvcp 60` queried over an inactive-capable bus (e.g. DP while the monitor shows HDMI) can report that bus's own port rather than the displayed one, so `status` in switch scripts is unreliable in that case. All of the above is volatile (see section 3.4). [scripts/ram_patch.py](../scripts/ram_patch.py) injects the inactive-DDC patch; the 1-byte patch is one `0xF6` (twice) + one `0xF4` packet to `0x0029949e`.
 
 ## 4. Mapping Existing 27GL850 Patches to RAM Injection Order
 

@@ -11,6 +11,8 @@ By default on stock firmware:
 - As a result, `ddcutil` commands sent over an inactive input time out and cannot switch the monitor back.
 - **Stock input-switch quirks:** Even on the active input, stock `27GL850_GN88A` (`V3.3`) does **not** switch inputs via standard `setvcp 60` (`FUN_00296833` is miswired to Aspect Ratio `0..4`) or LG `0x50` subcommand `0xF4` (`FUN_00299470` blocks model ID `14` = `0x0e` via bitmask `0x003dbffe`). On stock firmware, input switching requires virtual OSD Quick-Select key injection (`VCP 0xF0`: `0x040B` / `0x0406` / `0x0407` / `0x0444`).
 
+**Status (hardware-verified via volatile RAM injection, [docs/RAM_PATCHING.md](docs/RAM_PATCHING.md)):** (1) the inactive-input DDC polling patch works; (2) the direct input-switch patch (`0x50` `0xF4`, 1 byte at `0x0029949e`) works. RAM patches are lost on deep sleep and power cycles; only an SPI flash makes them permanent. Use [scripts/ram_patch.py](scripts/ram_patch.py) to re-inject the polling patch.
+
 The implemented firmware patch in [scripts/patch_and_repack.py](scripts/patch_and_repack.py) updates `FUN_002ac721` to poll all physical input DDC channels (`0` = DP-1, `1` = HDMI-1, `2` = HDMI-2, `4` = HID/I2C) regardless of which source is active. See [docs/PATCH_AND_FLASH_PLAN.md](docs/PATCH_AND_FLASH_PLAN.md) for the `-N` + `noreset=1` safe flashing workflow and the additional researched immediate-switch patch extensions (`0x50` `0xF4` at `0x0029949c` and `VCP 0x60` at `0x00297412` + `0x00203820`).
 
 > [!WARNING]
