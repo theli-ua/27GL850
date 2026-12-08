@@ -63,7 +63,7 @@ Probing the DisplayPort AUX-to-I2C bridge (`/dev/i2c-9`) with `i2cdetect -y 9`�
 The main firmware image occupies **`0x000000..0x1e36b3`** (1,980,084 bytes). Static analysis of `MAIN_00031080.bin` (`DAT_003e61a8 == 1`, `FUN_0028b7fd`, `FUN_0028ba33`, `FUN_0028c1c2`, `FUN_0028be0e`, `FUN_0028bff8`, `FUN_0028e5fc`, `FUN_00273a9f`, and `FUN_00299c26` `case 0xf8`) shows that the firmware also stores **live factory calibration LUTs, factory data, and wear-leveled user/OSD NVRAM in upper SPI flash at `0x3d0000..0x3fffff` (192 KiB, just below 4 MiB)**—a range missed by coarse upper-flash spot checks.
 
 > [!CAUTION]
-> **Never full-erase the `GD25Q128C` or flash an image without `-l layouts/flash_patch.layout`.** Erasing `0x3d0000..0x3fffff` destroys factory color-calibration LUTs, factory data (`0x3fe000`), and OSD NVRAM.
+> **Never full-erase the `GD25Q128C` or flash without explicit per-region `-i` flags.** In `flashrom`, passing `-l <layout>` alone (without `-i <region>[:<file>]` and `-N`) still erases and writes the entire 16 MiB chip. Always use the dynamically generated `--region-dir` layout (`dump/flash_regions/flash_patch.layout`), per-region `-i patchN:patchN.bin` flags, and `-N` as documented in [docs/PATCH_AND_FLASH_PLAN.md](PATCH_AND_FLASH_PLAN.md)—erasing `0x3d0000..0x3fffff` destroys factory color-calibration LUTs, factory data (`0x3fe000`), and OSD NVRAM.
 
 | Flash Offset Range | Size | Description |
 | :--- | :--- | :--- |
@@ -80,7 +80,7 @@ The main firmware image occupies **`0x000000..0x1e36b3`** (1,980,084 bytes). Sta
 | `0x034880 .. 0x174ed4` | ~1,282 KiB | **Raw DEFLATE stream** (`wbits=-15`) of `MAIN_00031080.bin[0x3800:]` |
 | `0x174ed5 .. 0x174eda` | 6 B | 4-byte LE uncompressed body length (`0x002d2b40`) + 2 trailing bytes (`51 ff` in stock; `00 00` valid and unread by Stage-2) |
 | `0x174edb .. 0x19ffff` | ~172 KiB | Zero-filled slack space before `BIN_PACKAGE` assets (`0x00`) |
-| `0x1a0000 .. 0x1e36af` | ~270 KiB | `BIN_PACKAGE` header (`0x1a0000..0x1a0007`) + 10 asset blobs (`0x1a0008..0x1e36af`: fonts/icons/EDIDs/OSD resources; ends with `55 aa ab cd 00 00 bb b7` at `0x1e36a8`) |
+| `0x1a0000 .. 0x1e36af` | ~270 KiB | `BIN_PACKAGE` header (`0x1a0000..0x1a0007`) + 10 asset blobs (`0x1a0008..0x1e36af`: SECU R2/HDCP coprocessor firmware, `tNoF` font tables, `MST` OSD graphics/resources, and end marker `55 aa ab cd 00 00 bb b7` at `0x1e36a8`; embedded EDID tables reside inside `MAIN_00031080.bin`) |
 | `0x1e36b0 .. 0x1e36b3` | 4 B | **Full-image CRC-32** (`0xd286e7fe`, **big-endian** MSB-first over `0x000000..0x1e36af`) |
 | `0x1e36b4 .. 0x3cffff` | ~1.9 MiB | Unused flash (`0xFF`) |
 | `0x3d0000 .. 0x3effff` | 128 KiB | Factory calibration / LUT slots `0..8` (`FUN_00273a9f`, `FUN_0028e5fc`) |
