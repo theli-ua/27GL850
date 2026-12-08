@@ -168,15 +168,15 @@ In `FUN_002971e3`, writing a 16-bit value `0xHHLL` (`SH = high byte`, `SL = low 
 | :--- | :--- | :--- | :--- |
 | `0x00` | `0x00` | **Close OSD** (`FUN_002af4d3()`) | `ddcutil --noverify setvcp F0 0x0000` |
 | `0x00` | `0x01` | **Close OSD + clear key state** (`0..5`) | `ddcutil --noverify setvcp F0 0x0001` |
-| `0x01` | `0x00` | **Open Quick Input / Menu** (`FUN_002c72cf()`) | `ddcutil --noverify setvcp F0 0x0100` |
+| `0x01` | `0x00` | **Open Volume / Audio OSD popup** (`FUN_002c72cf()`, if not already open per `FUN_002c7234() == 0`; `SL` ignored; use `0x040B` for Quick Input Select) | `ddcutil --noverify setvcp F0 0x0100` |
 | `0x02` | `0x00` | **OSD Lock Off** (`FUN_002a53be(0)`) | `ddcutil --noverify setvcp F0 0x0200` |
 | `0x03` | `0x00` | **OSD Lock On** (`FUN_002a53be(1)`) | `ddcutil --noverify setvcp F0 0x0300` |
 | `0x04` | `key` | **Inject virtual OSD key event** (`msg 0x10`, key code `SL` -> `FUN_002ad532`) | `ddcutil --noverify setvcp F0 0x0443` |
 | `0x05` | `val` | Set Contrast (`FUN_00296f9e(SL)`) | `ddcutil --noverify setvcp F0 0x0546` |
 | `0x06` | `mode` | Set Picture Mode (`FUN_002966df(SL)`) | — |
 | `0x07` | `val` | Set Color Preset (`FUN_00296ee6(SL)`) | — |
-| `0x08` | `val` | Set Color Temp (`FUN_00296d8a`) | — |
-| `0x09` | `val` | Set RGB Gain (`FUN_00296ae0`) | — |
+| `0x08` | `val` | Internal `msg 0x80` slot for VCP `0x69` (`FUN_00296d8a`, expects 16-bit Kelvin from `unaff_r5` high byte + `SL` low byte); unusable via VCP `0xF0` because `FUN_002971e3` unconditionally zeroes payload byte 2 (`local_24 & 0xff00`), restricting the argument to `0x00..0xFF` (`0..255 K`) | Use `VCP 0x69` instead |
+| `0x09` | `ch` | Internal `msg 0x80` slot for VCP `0x16`/`0x18`/`0x1A` (`FUN_00296ae0`, expects channel opcode in `SL` and gain `0..100` in payload byte 2 `unaff_r5`); unusable via VCP `0xF0` because `SL` is treated as the channel opcode (`0x16`/`0x18`/`0x1A`) while payload byte 2 (gain) is unconditionally zeroed (`local_24 & 0xff00`) | Use `VCP 0x16`/`0x18`/`0x1A` instead |
 
 ### Virtual Key Codes (`VCP 0xF0`, `SH = 0x04`, `SL = key` -> `FUN_002ad532`)
 When `SH = 0x04`, the firmware posts message `0x10` into the OSD window stack (`FUN_002af4f5` -> active window, or `FUN_002ad532` when OSD is closed):
