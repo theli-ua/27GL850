@@ -1,5 +1,6 @@
 # Raw / patched SPI flash dumps and extracted binaries
 *.bin
+!dump/first2mb.bin
 extract/
 ghidra_proj/
 __pycache__/
