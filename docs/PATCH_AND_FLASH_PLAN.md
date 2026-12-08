@@ -262,7 +262,7 @@ Crucially:
 
 ## 6. Research: Immediate Input-Switch Patch Extensions (`0x50` `0xF4` & `VCP 0x60`)
 
-The following two extensions have been reverse-engineered and verified via Ghidra AEON disassembly/decompilation and full repack dry-run, though they are **not yet enabled in [scripts/patch_and_repack.py](../scripts/patch_and_repack.py)** (SPI repack only builds the inactive-DDC patch). **Extension A (`0x50` `0xF4`) has been verified working on hardware via RAM injection** ([RAM_PATCHING.md](RAM_PATCHING.md)); Extension B is still untested.
+The following two extensions have been reverse-engineered and verified via Ghidra AEON disassembly/decompilation and full repack dry-run, though they are **not yet enabled in [scripts/patch_and_repack.py](../scripts/patch_and_repack.py)** (SPI repack builds the inactive-DDC patch **and Extension A**; `verify_only_intended_diffs` asserts MAIN differs from stock only at `0x002ac764`, `0x00203800..1f` and `0x0029949e`. Dry run: ap_len `0x143535`, ap_crc `0xc21b13b7`, full_crc `0xfa069631`, same 4 sector ranges / 1296 KiB. Extension B is not included). **Extension A (`0x50` `0xF4`) has been verified working on hardware via RAM injection** ([RAM_PATCHING.md](RAM_PATCHING.md)); Extension B is still untested.
 
 ### Extension A: Enable LG `0x50` `setvcp F4` (2-Byte Mask Fix at `0x0029949c`)
 In `FUN_00299470`, the model ID check reads `FUN_00287758()` (`DAT_003e4204 & 0x7f` = `14` / `0x0e`, initialized in `FUN_002891a3` to `0x98e`) and tests `(1 << id) & 0x003dbffe`. Bit `14` (`0x4000`) is `0`, so writes to `0x50` `0xF4` return immediately.

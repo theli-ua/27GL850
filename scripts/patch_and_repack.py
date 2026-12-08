@@ -190,6 +190,30 @@ def apply_allports_patch(main_bin: bytearray) -> None:
     main_bin[cave_off : cave_off + len(code)] = code
 
 
+SWITCH_PATCH_ADDR = 0x0029949E  # byte inside bg.ori r6, r6, 0xbffe at 0x0029949c
+EXPECTED_SWITCH_ORIG = bytes.fromhex("c8c6bffe")
+
+
+def apply_switch_patch(main_bin: bytearray) -> None:
+    """Enable LG 0x50 0xF4 direct input switch: model mask 0x003dbffe -> 0x003dfffe (sets bit 14)."""
+    base = SWITCH_PATCH_ADDR - 2 - DRAM_BASE
+    cur = bytes(main_bin[base : base + 4])
+    if cur != EXPECTED_SWITCH_ORIG:
+        raise ValueError(f"Unexpected bytes at 0x0029949c: {cur.hex()} != {EXPECTED_SWITCH_ORIG.hex()}")
+    main_bin[base + 2] = 0xFF
+
+
+def verify_only_intended_diffs(stock: bytes, patched: bytes) -> None:
+    """Patched MAIN must differ from stock only at the hook, the cave, and the switch byte."""
+    allowed = set(range(PATCH_CALLSITE, PATCH_CALLSITE + 4))
+    allowed |= set(range(CAVE_ADDR, CAVE_ADDR + 32))
+    allowed.add(SWITCH_PATCH_ADDR)
+    diffs = {DRAM_BASE + i for i in range(len(stock)) if stock[i] != patched[i]}
+    extra = diffs - allowed
+    if extra or len(stock) != len(patched):
+        raise RuntimeError(f"Unexpected modified addresses: {sorted(hex(a) for a in extra)[:10]}")
+
+
 def repack_image(orig_fw: bytes, patched_main: bytes) -> tuple[bytearray, dict]:
     """Recompress AP payload, update headers/chunk table, and recompute dual CRC32s."""
     fw = bytearray(orig_fw)
@@ -346,7 +370,11 @@ def main() -> None:
     else:
         main_bin = decompress_main(orig_fw)
 
+    stock_main = bytes(main_bin)
     apply_allports_patch(main_bin)
+    apply_switch_patch(main_bin)
+    if not args.allow_modified_main:
+        verify_only_intended_diffs(stock_main, bytes(main_bin))
 
     base_fw, meta = repack_image(orig_fw[:0x1E36B4], bytes(main_bin))
     simulate_bootloader_checks(bytes(base_fw), bytes(main_bin))
