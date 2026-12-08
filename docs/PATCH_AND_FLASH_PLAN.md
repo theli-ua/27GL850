@@ -2,6 +2,9 @@
 
 This document details the firmware root-cause analysis, the exact byte-level patch to keep DDC/CI active on all inputs simultaneously, dry-run verification results, the minimal sector-level flashing procedure, and hardware recovery options.
 
+> [!TIP]
+> **Zero-risk RAM alternative (HDMI only):** Before writing SPI flash, the exact same DRAM patches (`0x00203800`, `0x002ac764`, `0x0029949e`, `0x00203820`, `0x00297412`) can be injected directly into volatile AEON RAM over HDMI DDC/CI using MStar opcode `0xCC` (`0xF6`/`0xF4`), with zero SPI writes and automatic reset on power cycle. See [docs/RAM_PATCHING.md](RAM_PATCHING.md).
+
 ---
 
 ## 1. Root Cause Analysis
