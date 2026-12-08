@@ -383,7 +383,7 @@ def main() -> None:
     all_outputs = list(non_region_outputs)
     layout_path = None
     if args.region_dir:
-        if os.path.exists(args.region_dir) and not os.path.isdir(args.region_dir):
+        if os.path.lexists(args.region_dir) and not os.path.isdir(args.region_dir):
             raise SystemExit(f"--region-dir exists and is not a directory: {args.region_dir}")
         layout_path = os.path.join(args.region_dir, "flash_patch.layout")
         all_outputs.append(("--region-dir flash_patch.layout", layout_path))
@@ -425,7 +425,7 @@ def main() -> None:
                 if not SLICE_FILENAME_RE.fullmatch(existing):
                     continue
                 existing_path = os.path.join(args.region_dir, existing)
-                if not os.path.isfile(existing_path):
+                if not (os.path.isfile(existing_path) or os.path.islink(existing_path)):
                     continue
                 existing_real = os.path.realpath(existing_path)
                 if existing_real in protected_reals:
@@ -472,7 +472,7 @@ def main() -> None:
     if args.region_dir:
         os.makedirs(args.region_dir, exist_ok=True)
         for existing_path in stale_region_files:
-            if os.path.isfile(existing_path) and os.path.realpath(existing_path) not in protected_reals:
+            if (os.path.isfile(existing_path) or os.path.islink(existing_path)) and os.path.realpath(existing_path) not in protected_reals:
                 os.remove(existing_path)
         with open(layout_path, "w", encoding="ascii") as lf:
             for idx, (s, e) in enumerate(ranges):
