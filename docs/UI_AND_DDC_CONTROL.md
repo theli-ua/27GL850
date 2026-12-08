@@ -65,7 +65,7 @@ Although `capabilities` advertises `60(03 11 12 0F 10 )`, `FUN_002971e3` `case 0
 | :--- | :--- | :--- | :--- | :--- |
 | `0x10` | **Brightness** | `0` – `100` | `ddcutil setvcp 10 50` | Blocked when dynamic brightness/auto-dimming flag `FUN_00293d48() != 0`; calls `FUN_002970b0`. |
 | `0x12` | **Contrast** | `0` – `100` | `ddcutil setvcp 12 70` | Dispatches OSD message `0x80` (`sub=5` -> `FUN_00296f9e`). |
-| `0x14` | **Color Preset** | `0x05` (6500K / Custom), `0x08` (9300K), `0x0B` (User) | `ddcutil setvcp 14 0x05` | Dispatches OSD message `0x80` (`sub=7` -> `FUN_00296ee6`). |
+| `0x14` | **Color Preset** | `capabilities` advertises `0x05`, `0x08`, `0x0B`; **`getvcp 14`** (`FUN_0029759e`) returns `0x03` (6500K, `sVar3=8`), `0x05` (7500K, `sVar3=0x0c`), `0x09` (9300K, `sVar3=0x12`), `0x0B` (User, `sVar3=0x17`), or `0xFFDD`/`0xFFDE` (`sVar3=0x18`) | `ddcutil --noverify setvcp 14 0x05` | Dispatches OSD message `0x80` (`sub=7` -> `FUN_00296ee6`). Because `getvcp 14` never returns `0x08` (9300K reads back `0x09`), `setvcp 14 0x08` requires `--noverify`. |
 | `0x16` | **Red Gain** | `0` – `100` | `ddcutil setvcp 16 50` | Dispatches OSD message `0x80` (`sub=9` -> `FUN_00296ae0`). |
 | `0x18` | **Green Gain** | `0` – `100` | `ddcutil setvcp 18 50` | Same handler as `0x16`. |
 | `0x1A` | **Blue Gain** | `0` – `100` | `ddcutil setvcp 1A 50` | Same handler as `0x16`. |
@@ -142,7 +142,7 @@ ddcutil --bus=9 --permit-unknown-feature setvcp 15 0x2d
 | `0xF6` | **Power LED Indicator** | `0`, `1`, `2` (On / Standby / Off depending on board wiring; stored at `+0x28f`). | SET: `FUN_002967e9` / GET: `FUN_00296196` |
 | `0xF7` | **Response Time (Overdrive)** | `0` = Off, `1` = Normal, `2` = Fast, `3` = Faster *(note firmware remaps `1 <-> 3` internally via `FUN_00296625` before writing `slot 3` / `FUN_0029d50e`)*. | SET: `FUN_00296625` / GET: `FUN_002961a9` |
 | `0xF8` | **Adaptive-Sync / FreeSync** | `0` = Off, `1` = Basic, `2` = Extended (`3` accepted when `FUN_00288305() != 0`, remapped to `1`). Automatically disables 1ms MBR (`slot 6`) if enabled. | SET: `FUN_00296567` / GET: `FUN_0029749b` |
-| `0xF9` | **Black Stabilizer** | `0` – `20` (firmware stores `val * 5` -> `0..100` in `slot 5`, while GET returns the raw `0..100` value; **pass `--noverify`** when writing non-zero values). Only active in supported Gamer/FPS/RTS modes. | SET: `FUN_002964bc` / GET: `FUN_0029459f(0, 5)` |
+| `0xF9` | **Black Stabilizer** | `0` – `20` (firmware stores `val * 5` -> `0..100` in `slot 5`, while GET returns the raw `0..100` value; **pass `--noverify`** when writing non-zero values). `FUN_002964bc` only allows writes in internal mode indices `0`, `1`, `7`, `8`, `9`, `10` (Gamer 1/2, RTS, Color Weakness, sRGB — excluding index `6` / FPS). | SET: `FUN_002964bc` / GET: `FUN_0029459f(0, 5)` (returns `0xFF` when `FUN_00287eb9() == 0`) |
 | `0xFA` | **1ms Motion Blur Reduction** | `2` = Off, `1` = On (read via `FUN_0029635d` returns `1` = On, `2` = Off; write `FUN_002963a9` uses `param ^ 2`, so **`0` enables MBR rather than disabling it** and reads back `1` — pass `--noverify` when writing `0`). Requires FreeSync Off (`slot 4 == 0`) and specific refresh-rate windows (100/120/144 Hz). | SET: `FUN_002963a9` / GET: `FUN_0029635d` |
 
 ```bash
@@ -223,17 +223,17 @@ From `case -0x51` (`0xAF`) in `FUN_0029759e` and `FUN_002971e3` (pass `--permit-
 
 ## 8. LG Proprietary `0x50` Protocol (`FUN_00299c26`)
 
-When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose **source-address byte (`packet[0]`) is `0x50`** (instead of standard DDC/CI `0x51`), it invokes **`FUN_00299c26`** (used by LG OnScreen Control & factory tools). With `ddcutil`, pass `--i2c-source-addr=0x50 --noverify` for **write** subcommands, and also pass `--permit-unknown-feature` for non-standard subcommands `< 0xE0` (e.g. `0x40..0x43`, `0x68`, `0xB2`, `0xD0..0xDF`, which `ddcutil` otherwise rejects as unrecognized VCP codes). Note that `ddcutil --i2c-source-addr=0x50 --noverify setvcp` is write-only and does not read or display raw LG reply frames (reading replies such as `0xE3`'s `[0x85, status, 0, 0, 0]` requires reading the raw I2C response directly). Key subcommands (`packet[3]`):
+When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose **source-address byte (`packet[0]`) is `0x50`** (instead of standard DDC/CI `0x51`), it invokes **`FUN_00299c26`** (used by LG OnScreen Control & factory tools). With `ddcutil`, `--i2c-source-addr=0x50 --noverify setvcp` only works for **write** subcommands that `ddcutil` treats as writable non-table VCPs (add `--permit-unknown-feature` only for codes absent from MCCS `< 0xE0`, such as `0x68` or `0xD8`). Subcommands that collide with standard **read-only** MCCS codes (`0xB2`, `0xDF`) are rejected by `ddcutil` (`DDCRC_INVALID_OPERATION`) even with `--permit-unknown-feature`, subcommands colliding with **Table** MCCS codes (`0xD2`) silently emit a `0x51` Table Write (`0xE7`) instead of a `0x50` Set VCP (`0x03`), and `ddcutil getvcp` always hardcodes source address `0x51`—so those subcommands and any `0x50` read queries/replies (e.g. `0x40`, `0x42`, odd `0xD1..0xDF`, `0xE3`'s `[0x85, status, 0, 0, 0]`) require raw `/dev/i2c-X` transactions. Key subcommands (`packet[3]`):
 
 | Subcmd | Purpose | Details |
 | :--- | :--- | :--- |
 | `0x10` / `0x12` | Set Brightness (`FUN_00299560`) | Both `0x10` and `0x12` fall through to `FUN_00299560(SL)` (clamped `0..100`, writes backlight/slot `0`) |
 | `0x16/0x18/0x1A` | Set RGB Gain (`FUN_00299973`) | — |
 | `0x40..0x43` | Audio / Volume / Mute | Read/write |
-| `0x68` | Jump directly to OSD page `0x00..0x12` | Lookup table at `0x003fb2e0` (`f_002a5607`) |
+| `0x68` | **Set OSD Language** (`0x00..0x12`) | Remapped via 19-entry lookup table at `0x003fb2e0..0x003fb306` in `f_002a5607` -> `FUN_002a5388()` (writes settings `+0x28e`) + `FUN_00294f1d(1)` (persists to NVRAM) |
 | `0xCA` | Query model string | Calls `FUN_002888d1` (`27GL850/GN88A`), sends 10-byte reply |
 | `0xCC` | Status / sync flags | Replies with 2-byte status |
-| `0xD0..0xDF` | Read/Write Picture Mode NVRAM slots `1..8` | `FUN_00293f59` / `FUN_002939fc` |
+| `0xD0..0xDF` | Read/Write Picture Mode NVRAM slots `1..8` | `FUN_00293f59` / `FUN_002939fc` *(note: `0xD2` is a Table VCP and `0xDF` is read-only in MCCS, and odd read subcommands require `0x50` reads—use raw `/dev/i2c-X` rather than `ddcutil`)* |
 | `0xE3` | Read power/lock status | Read query; replies with raw 5-byte frame `[0x85, status, 0, 0, 0]` (requires raw I2C read; live-verified on active DP-1) |
 | `0xE4` | Save calibration / picture state | Dispatches `msg 0x60` (`0xE4`) |
 | `0xE6` | Calibration / OSD state reset | Calls `FUN_00293c68(1)`, dispatches `msg 7`, then `FUN_00293339(1)` *(note: `0xE5` is not handled in `FUN_00299c26`; 3D LUT / 1D Gamma upload uses standard `0x51` VCP `0xE6`/`0xE7`, see §5)* |
@@ -241,7 +241,7 @@ When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose 
 | `0xF0` | **Factory Reset** (`FUN_002991cc`) | Triggers when `SL == 0` (dispatches `msg 0x60`, `0xF0` -> `FUN_002958b8()`) — avoid sending accidentally! |
 | `0xF4` | **Switch Active Input** (**Blocked on stock**) | Calls `FUN_00299470(SL, SH, 0xf4, &buf)` (`0x90`->`0` HDMI-1, `0x91`->`1` HDMI-2, `0xd0`->`2` DP-1 via `FUN_00299079`), queuing `msg 0x60` -> `FUN_002a6f57` -> `FUN_002a8001`. **Returns early on stock `27GL850_GN88A`** because model ID `14` (`0x0e` from `FUN_00287758`) is not in bitmask `0x003dbffe`. *(Note: unlike `27GP850` V3.06 `FUN_002b7c5a`, `27GL850_GN88A` `0x002a5607` does **not** have the stack-overwrite bug.)* |
 | `0xF8` | Read factory SPI flash block | Reads `0x50` bytes from `GD25Q128C` at `0x3fe000 + offset` |
-| `0xB2` | Full-white burn-in/test pattern | `SL != 0` sets brightness 100 + white screen for 5s |
+| `0xB2` | Full-white burn-in/test pattern | `SL != 0` sets brightness 100 + white screen for 5s *(requires raw `/dev/i2c-X`; `ddcutil setvcp` rejects `0xB2` as read-only even with `--permit-unknown-feature`)* |
 
 > [!CAUTION]
 > Subcommand `0xF0` on protocol `0x50` triggers a **full factory reset**. Double-check packet framing if scripting raw `0x50` commands over `/dev/i2c-X`.

@@ -81,7 +81,7 @@ AEON assembly placed at `0x00203800` (32 bytes):
 ```
 
 > [!TIP]
-> **AEON `bg.jal` Encoding Note:** `bg.jal` encodes a signed 26-bit byte offset `(target - pc) << 1` masked into `0xe4000000 | ((disp << 1) & 0x03fffffe)`. Depending on bits 25:24 of the shifted offset, the top opcode byte is `0xe4..0xe7` (`0xe7` for negative offsets like `0x002ac764 -> 0x00203800`, and `0xe4` for positive offsets like `0x00203807 -> 0x00295f5b`).
+> **AEON `bg.jal` Encoding Note:** `bg.jal` encodes a signed 25-bit byte offset (`-0x1000000..+0x0ffffff`) with `(target - pc) << 1` stored in bits 25:1 (`0xe4000000 | ((disp << 1) & 0x03fffffe)`), where bit 0 = `0` selects `bg.jal` (vs bit 0 = `1` for `bg.j`). Depending on bits 25:24 of the shifted offset, the top opcode byte is `0xe4..0xe7` (`0xe7` for negative offsets like `0x002ac764 -> 0x00203800`, and `0xe4` for positive offsets like `0x00203807 -> 0x00295f5b`).
 
 ---
 

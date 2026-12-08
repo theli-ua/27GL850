@@ -45,5 +45,5 @@ The implemented firmware patch in [scripts/patch_and_repack.py](scripts/patch_an
 - **Decompressed AEON image (`MAIN_00031080.bin`):** Loaded at DRAM `0x00200000` (2,974,528 bytes = `0x2d6340`).
 - **Inactive-DDC fix (implemented):** Redirect `bg.jal 0x00288868` at `0x002ac764` to a 32-byte stub at `0x00203800` that calls `FUN_00295f5b` for channels `0`, `1`, `2`, and returns `4` for the original `bg.jal 0x00295f5b` at `0x002ac768`.
 - **Immediate input-switch extensions (researched & verified in Ghidra/repack dry-run):**
-  - `0x50` `0xF4`: Patch `0x0029949c` (`bf fe` -> `ff fe`) so model ID `14` (`0x0e`) passes `FUN_00299470` (`0x003dbffe` -> `0x003dfffe`).
+  - `0x50` `0xF4`: Patch `0x0029949c` (`c8 c6 bf fe` -> `c8 c6 ff fe`, i.e., byte `0x0029949e` `bf` -> `ff`) so model ID `14` (`0x0e`) passes `FUN_00299470` (`0x003dbffe` -> `0x003dfffe`).
   - `VCP 0x60`: Redirect `0x00297412` to an 86-byte stub at `0x00203820` mapping `0x11`/`0x12`/`0x0f` -> msg `0x60` (`0xf4`) with active-port guard (`0x004dbb5c`), falling back to `FUN_00296833` for Aspect Ratio (`0..4`).

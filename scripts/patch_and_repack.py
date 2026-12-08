@@ -7,6 +7,7 @@ they are not the currently selected display source.
 import argparse
 import hashlib
 import os
+import re
 import struct
 import subprocess
 import tempfile
@@ -33,6 +34,7 @@ EXPECTED_MODEL_ENUM = 14
 EXPECTED_MODEL_IDX = 7
 CAVE_ADDR = 0x00203800
 POLL_FN = 0x00295F5B
+SLICE_FILENAME_RE = re.compile(r"(?:stock_)?patch\d+\.bin")
 
 
 def crc32_msb(data: bytes, init: int = 0, poly: int = 0x04C11DB7) -> int:
@@ -50,9 +52,9 @@ def crc32_msb(data: bytes, init: int = 0, poly: int = 0x04C11DB7) -> int:
 
 
 def encode_bg_jal(pc: int, target: int) -> bytes:
-    """Encode AEON 32-bit `bg.jal` (26-bit signed byte offset `(target - pc) << 1`)."""
+    """Encode AEON 32-bit `bg.jal` (25-bit signed byte offset `(target - pc) << 1` in bits 25:1, bit 0 = 0)."""
     disp = target - pc
-    if not (-0x800000 <= disp < 0x800000):
+    if not (-0x1000000 <= disp < 0x1000000):
         raise ValueError(f"bg.jal displacement out of range: {pc:#x} -> {target:#x} ({disp:#x})")
     val = 0xE4000000 | ((disp << 1) & 0x03FFFFFE)
     return struct.pack(">I", val)
@@ -182,7 +184,8 @@ def apply_allports_patch(main_bin: bytearray) -> None:
     code += bytes.fromhex("9c24")
     code += bytes.fromhex("9864")
     code += bytes.fromhex("8529")
-    assert len(code) == 32
+    if len(code) != 32:
+        raise RuntimeError(f"Unexpected code cave length: {len(code)} != 32")
 
     main_bin[cave_off : cave_off + len(code)] = code
 
@@ -235,23 +238,35 @@ def repack_image(orig_fw: bytes, patched_main: bytes) -> tuple[bytearray, dict]:
 def simulate_bootloader_checks(fw: bytes, expected_main: bytes) -> None:
     """Verify Stage-1 and Stage-2 MST9U5 bootloader checks in pure Python."""
     merge_end = struct.unpack_from("<I", fw, 0x11020)[0]
-    assert crc32_msb(fw[: merge_end + 4], 0) == 0, "Stage-1 full CRC32 mismatch"
+    if crc32_msb(fw[: merge_end + 4], 0) != 0:
+        raise RuntimeError("Stage-1 full CRC32 mismatch")
 
     ap_start, dram_base, dram_end, ap_end = struct.unpack_from("<4I", fw, 0x11000)
     ap_crc_hdr = struct.unpack_from("<I", fw, 0x11014)[0]
-    assert ap_start == EXPECTED_AP_START
-    assert dram_base == DRAM_BASE
-    assert dram_end - dram_base == ap_end - ap_start
-    assert struct.unpack_from("<I", fw, ap_start + 0x114A)[0] == ap_end - ap_start
-    assert fw[ap_start + 0x1147 : ap_start + 0x114A] == b"\xbe\xad\xde"
-    assert crc32_msb(fw[ap_start:ap_end], 0) == ap_crc_hdr, "Stage-2 AP CRC32 mismatch"
+    if ap_start != EXPECTED_AP_START:
+        raise RuntimeError(f"Unexpected ap_start: {ap_start:#x} != {EXPECTED_AP_START:#x}")
+    if dram_base != DRAM_BASE:
+        raise RuntimeError(f"Unexpected dram_base: {dram_base:#x} != {DRAM_BASE:#x}")
+    if dram_end - dram_base != ap_end - ap_start:
+        raise RuntimeError(
+            f"Chunk table dram_end mismatch: {dram_end - dram_base:#x} != {ap_end - ap_start:#x}"
+        )
+    if struct.unpack_from("<I", fw, ap_start + 0x114A)[0] != ap_end - ap_start:
+        raise RuntimeError("MS_IMG_INFO compressed length mismatch")
+    if fw[ap_start + 0x1147 : ap_start + 0x114A] != b"\xbe\xad\xde":
+        raise RuntimeError("Missing MStar compression magic 0xDEADBE")
+    if crc32_msb(fw[ap_start:ap_end], 0) != ap_crc_hdr:
+        raise RuntimeError("Stage-2 AP CRC32 mismatch")
 
     uncomp_size = struct.unpack_from("<I", fw, ap_end - 6)[0]
     dec = zlib.decompressobj(wbits=-15)
     body = dec.decompress(fw[ap_start + AP_HDR_LEN : ap_end - 6]) + dec.flush()
-    assert dec.eof and not dec.unused_data, "Repacked DEFLATE stream did not terminate cleanly"
-    assert len(body) == uncomp_size
-    assert body == expected_main[AP_HDR_LEN:], "Inflated DRAM image mismatch"
+    if not dec.eof or dec.unused_data:
+        raise RuntimeError("Repacked DEFLATE stream did not terminate cleanly")
+    if len(body) != uncomp_size:
+        raise RuntimeError(f"Inflated length mismatch: {len(body):#x} != {uncomp_size:#x}")
+    if body != expected_main[AP_HDR_LEN:]:
+        raise RuntimeError("Inflated DRAM image mismatch")
 
 
 def changed_sector_ranges(orig_fw: bytes, new_fw: bytes, limit: int = 0x1E36B4) -> list[tuple[int, int]]:
@@ -279,26 +294,17 @@ def main() -> None:
     parser.add_argument("input_fw", help="Stock SPI dump (trimmed 0x1e36b4, 2MB first2mb.bin, or 16MB gd25q128c.bin)")
     parser.add_argument("output_fw", help="Output patched firmware binary")
     parser.add_argument("--main-bin", help="Optional pre-extracted MAIN_00031080.bin (otherwise decompressed from input_fw)")
+    parser.add_argument("--allow-modified-main", action="store_true",
+                        help="Allow --main-bin whose payload body differs from input_fw (for chaining custom patches)")
     parser.add_argument("--out-main", help="Optional path to save patched MAIN_00031080.bin")
     parser.add_argument("--pad-size", type=lambda x: int(x, 0), default=0,
-                        help="Pad output with 0xFF to size (default: preserve input_fw size)")
+                        help="Pad output with 0xFF to 4 KiB-aligned size >= input_fw size (default: preserve input_fw size)")
     parser.add_argument("--layout-out", help="Optional path to write flashrom 4KB sector layout for changed regions")
     parser.add_argument("--region-dir",
                         help="Optional directory to emit per-region flash_patch.layout, patchN.bin, and stock_patchN.bin "
                              "(eliminates needing a 16 MiB 0xFF-padded image)")
     parser.add_argument("--extract-mstar", help="Optional path to extract_mstar binary for extra verification")
     args = parser.parse_args()
-
-    in_real = os.path.realpath(args.input_fw)
-    for label, out_path in (
-        ("output_fw", args.output_fw),
-        ("--out-main", args.out_main),
-        ("--layout-out", args.layout_out),
-    ):
-        if out_path and os.path.realpath(out_path) == in_real:
-            raise SystemExit(f"Refusing to overwrite input_fw via {label}: {out_path}")
-    if args.main_bin and args.out_main and os.path.realpath(args.main_bin) == os.path.realpath(args.out_main):
-        raise SystemExit(f"Refusing to overwrite --main-bin in-place via --out-main: {args.out_main}")
 
     with open(args.input_fw, "rb") as f:
         orig_fw = f.read()
@@ -308,24 +314,127 @@ def main() -> None:
     except ValueError as exc:
         raise SystemExit(str(exc)) from exc
 
+    if args.pad_size:
+        if args.pad_size < 0:
+            raise SystemExit(f"--pad-size must be non-negative: {args.pad_size:#x}")
+        if args.pad_size < len(orig_fw):
+            raise SystemExit(
+                f"--pad-size {args.pad_size:#x} is smaller than input_fw size {len(orig_fw):#x}; "
+                "refusing to truncate upper flash"
+            )
+        if args.pad_size % 0x1000 != 0:
+            raise SystemExit(f"--pad-size {args.pad_size:#x} must be 4 KiB (0x1000) aligned")
+    target_size = args.pad_size if args.pad_size else len(orig_fw)
+
     if args.main_bin:
         with open(args.main_bin, "rb") as f:
             main_bin = bytearray(f.read())
-        ap_start, _, _, ap_end = struct.unpack_from("<4I", orig_fw, 0x11000)
-        expected_uncomp_len = struct.unpack_from("<I", orig_fw, ap_end - 6)[0]
-        expected_main_len = AP_HDR_LEN + expected_uncomp_len
-        if len(main_bin) != expected_main_len:
+        expected_main = decompress_main(orig_fw)
+        if len(main_bin) != len(expected_main):
             raise SystemExit(
-                f"--main-bin size mismatch: got {len(main_bin):#x}, expected {expected_main_len:#x}"
+                f"--main-bin size mismatch: got {len(main_bin):#x}, expected {len(expected_main):#x}"
             )
-        if bytes(main_bin[:AP_HDR_LEN]) != orig_fw[ap_start : ap_start + AP_HDR_LEN]:
+        if bytes(main_bin[:AP_HDR_LEN]) != bytes(expected_main[:AP_HDR_LEN]):
             raise SystemExit(
                 "--main-bin 0x3800-byte header does not match input_fw[0x31080:0x34880] — refusing to patch"
+            )
+        if not args.allow_modified_main and bytes(main_bin) != bytes(expected_main):
+            raise SystemExit(
+                "--main-bin payload body does not match decompressed input_fw — refusing to patch "
+                "(pass --allow-modified-main to allow custom pre-patched MAIN_00031080.bin)"
             )
     else:
         main_bin = decompress_main(orig_fw)
 
     apply_allports_patch(main_bin)
+
+    base_fw, meta = repack_image(orig_fw[:0x1E36B4], bytes(main_bin))
+    simulate_bootloader_checks(bytes(base_fw), bytes(main_bin))
+
+    # Safety invariants: bootloader and BIN_PACKAGE must remain byte-for-byte identical.
+    if bytes(base_fw[:0x11000]) != orig_fw[:0x11000]:
+        raise RuntimeError("Bootloader region 0x000000..0x010fff was modified!")
+    if bytes(base_fw[BIN_PKG_START:EXPECTED_MERGE_END]) != orig_fw[BIN_PKG_START:EXPECTED_MERGE_END]:
+        raise RuntimeError("BIN_PACKAGE region 0x1a0000..0x1e36af was modified!")
+
+    # Preserve all upper-flash bytes present in input_fw (e.g. NVRAM/calibration at 0x3d0000..0x3fffff
+    # in a full 16 MiB dump); only pad with 0xFF beyond len(orig_fw).
+    preserved_tail = orig_fw[len(base_fw):]
+    pad_len = target_size - len(orig_fw)
+    out_bytes = bytes(base_fw) + preserved_tail + (b"\xff" * pad_len)
+    if len(out_bytes) != target_size:
+        raise RuntimeError(f"Output size mismatch: {len(out_bytes):#x} != {target_size:#x}")
+
+    compare_limit = min(len(orig_fw), len(out_bytes))
+    ranges = changed_sector_ranges(orig_fw, out_bytes, limit=compare_limit)
+
+    # Validate all input/output path collisions and --region-dir cleanup safety before writing or deleting anything.
+    input_paths = [("input_fw", args.input_fw)]
+    if args.main_bin:
+        input_paths.append(("--main-bin", args.main_bin))
+    input_reals = {os.path.realpath(p): (lbl, p) for lbl, p in input_paths}
+
+    non_region_outputs = [("output_fw", args.output_fw)]
+    if args.out_main:
+        non_region_outputs.append(("--out-main", args.out_main))
+    if args.layout_out:
+        non_region_outputs.append(("--layout-out", args.layout_out))
+
+    all_outputs = list(non_region_outputs)
+    layout_path = None
+    if args.region_dir:
+        if os.path.exists(args.region_dir) and not os.path.isdir(args.region_dir):
+            raise SystemExit(f"--region-dir exists and is not a directory: {args.region_dir}")
+        layout_path = os.path.join(args.region_dir, "flash_patch.layout")
+        all_outputs.append(("--region-dir flash_patch.layout", layout_path))
+        for idx in range(len(ranges)):
+            all_outputs.append((f"--region-dir patch{idx}.bin", os.path.join(args.region_dir, f"patch{idx}.bin")))
+            all_outputs.append(
+                (f"--region-dir stock_patch{idx}.bin", os.path.join(args.region_dir, f"stock_patch{idx}.bin"))
+            )
+
+    seen_outputs: dict[str, tuple[str, str]] = {}
+    for lbl, path in all_outputs:
+        if os.path.isdir(path):
+            raise SystemExit(f"Output path {lbl} is an existing directory: {path}")
+        real = os.path.realpath(path)
+        if real in input_reals:
+            in_lbl, in_path = input_reals[real]
+            raise SystemExit(f"Refusing to overwrite {in_lbl} ({in_path}) via {lbl}: {path}")
+        if real in seen_outputs:
+            prev_lbl, prev_path = seen_outputs[real]
+            raise SystemExit(f"Refusing to write colliding outputs: {prev_lbl} ({prev_path}) and {lbl} ({path})")
+        seen_outputs[real] = (lbl, path)
+
+    protected_reals = dict(input_reals)
+    for lbl, path in non_region_outputs:
+        protected_reals[os.path.realpath(path)] = (lbl, path)
+
+    stale_region_files: list[str] = []
+    if args.region_dir:
+        region_dir_real = os.path.realpath(args.region_dir)
+        for prot_real, (prot_lbl, prot_path) in protected_reals.items():
+            if os.path.dirname(prot_real) == region_dir_real and SLICE_FILENAME_RE.fullmatch(
+                os.path.basename(prot_real)
+            ):
+                raise SystemExit(
+                    f"Refusing to place {prot_lbl} ({prot_path}) inside --region-dir with slice filename pattern"
+                )
+        if os.path.isdir(args.region_dir):
+            for existing in os.listdir(args.region_dir):
+                if not SLICE_FILENAME_RE.fullmatch(existing):
+                    continue
+                existing_path = os.path.join(args.region_dir, existing)
+                if not os.path.isfile(existing_path):
+                    continue
+                existing_real = os.path.realpath(existing_path)
+                if existing_real in protected_reals:
+                    prot_lbl, prot_path = protected_reals[existing_real]
+                    raise SystemExit(
+                        f"Refusing to delete {prot_lbl} ({prot_path}) inside --region-dir: {existing_path}"
+                    )
+                stale_region_files.append(existing_path)
+
     if args.out_main:
         out_main_dir = os.path.dirname(args.out_main)
         if out_main_dir:
@@ -333,34 +442,12 @@ def main() -> None:
         with open(args.out_main, "wb") as f:
             f.write(main_bin)
 
-    base_fw, meta = repack_image(orig_fw[:0x1E36B4], bytes(main_bin))
-    simulate_bootloader_checks(bytes(base_fw), bytes(main_bin))
-
-    # Safety invariants: bootloader and BIN_PACKAGE must remain byte-for-byte identical.
-    assert bytes(base_fw[:0x11000]) == orig_fw[:0x11000], "Bootloader region 0x000000..0x010fff was modified!"
-    assert bytes(base_fw[BIN_PKG_START:EXPECTED_MERGE_END]) == orig_fw[BIN_PKG_START:EXPECTED_MERGE_END], (
-        "BIN_PACKAGE region 0x1a0000..0x1e36af was modified!"
-    )
-
-    target_size = args.pad_size if args.pad_size else len(orig_fw)
-    if target_size < len(base_fw):
-        raise SystemExit(f"pad-size {target_size:#x} is smaller than occupied firmware {len(base_fw):#x}")
-
-    # Preserve any upper-flash bytes present in input_fw (e.g. NVRAM/calibration at 0x3d0000..0x3fffff
-    # in a full 16 MiB dump); only pad with 0xFF beyond len(orig_fw).
-    preserved_tail = orig_fw[len(base_fw) : min(len(orig_fw), target_size)]
-    pad_len = target_size - len(base_fw) - len(preserved_tail)
-    out_bytes = bytes(base_fw) + preserved_tail + (b"\xff" * pad_len)
-    assert len(out_bytes) == target_size
-
     out_fw_dir = os.path.dirname(args.output_fw)
     if out_fw_dir:
         os.makedirs(out_fw_dir, exist_ok=True)
     with open(args.output_fw, "wb") as f:
         f.write(out_bytes)
 
-    compare_limit = min(len(orig_fw), len(out_bytes))
-    ranges = changed_sector_ranges(orig_fw, out_bytes, limit=compare_limit)
     print(f"Input  SHA-256: {hashlib.sha256(orig_fw).hexdigest()} ({len(orig_fw)} bytes)")
     print(f"Output SHA-256: {hashlib.sha256(out_bytes).hexdigest()} ({len(out_bytes)} bytes)")
     print(
@@ -384,20 +471,8 @@ def main() -> None:
 
     if args.region_dir:
         os.makedirs(args.region_dir, exist_ok=True)
-        layout_path = os.path.join(args.region_dir, "flash_patch.layout")
-        region_targets = [layout_path] + [
-            os.path.join(args.region_dir, name)
-            for idx in range(len(ranges))
-            for name in (f"patch{idx}.bin", f"stock_patch{idx}.bin")
-        ]
-        for target in region_targets:
-            if os.path.realpath(target) == in_real:
-                raise SystemExit(f"Refusing to overwrite input_fw inside --region-dir: {target}")
-        for existing in os.listdir(args.region_dir):
-            if (existing.startswith("patch") or existing.startswith("stock_patch")) and existing.endswith(".bin"):
-                existing_path = os.path.join(args.region_dir, existing)
-                if os.path.realpath(existing_path) == in_real:
-                    raise SystemExit(f"Refusing to delete input_fw inside --region-dir: {existing_path}")
+        for existing_path in stale_region_files:
+            if os.path.isfile(existing_path) and os.path.realpath(existing_path) not in protected_reals:
                 os.remove(existing_path)
         with open(layout_path, "w", encoding="ascii") as lf:
             for idx, (s, e) in enumerate(ranges):
@@ -409,7 +484,10 @@ def main() -> None:
                 s_slice = orig_fw[s : min(e + 1, len(orig_fw))]
                 if len(s_slice) < rlen:
                     s_slice += b"\xff" * (rlen - len(s_slice))
-                assert len(p_slice) == rlen and len(s_slice) == rlen
+                if len(p_slice) != rlen or len(s_slice) != rlen:
+                    raise RuntimeError(
+                        f"Region slice length mismatch for patch{idx}: {len(p_slice):#x}/{len(s_slice):#x} != {rlen:#x}"
+                    )
                 with open(os.path.join(args.region_dir, f"patch{idx}.bin"), "wb") as pf:
                     pf.write(p_slice)
                 with open(os.path.join(args.region_dir, f"stock_patch{idx}.bin"), "wb") as sf:
@@ -423,7 +501,8 @@ def main() -> None:
             ext_main = os.path.join(tmpd, "extract", "MAIN_00031080.bin")
             with open(ext_main, "rb") as f:
                 re_main = f.read()
-            assert re_main[AP_HDR_LEN:] == main_bin[AP_HDR_LEN:], "extract_mstar body mismatch!"
+            if re_main[AP_HDR_LEN:] != main_bin[AP_HDR_LEN:]:
+                raise RuntimeError("extract_mstar body mismatch!")
             print("extract_mstar round-trip check PASSED.")
 
 
