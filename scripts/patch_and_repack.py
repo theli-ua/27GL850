@@ -383,7 +383,8 @@ def main() -> None:
     all_outputs = list(non_region_outputs)
     layout_path = None
     if args.region_dir:
-        if os.path.lexists(args.region_dir) and not os.path.isdir(args.region_dir):
+        region_dir_probe = args.region_dir.rstrip(os.sep + (os.altsep or "")) or args.region_dir
+        if os.path.lexists(region_dir_probe) and not os.path.isdir(region_dir_probe):
             raise SystemExit(f"--region-dir exists and is not a directory: {args.region_dir}")
         layout_path = os.path.join(args.region_dir, "flash_patch.layout")
         all_outputs.append(("--region-dir flash_patch.layout", layout_path))

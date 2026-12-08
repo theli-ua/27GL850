@@ -223,7 +223,7 @@ From `case -0x51` (`0xAF`) in `FUN_0029759e` and `FUN_002971e3` (pass `--permit-
 
 ## 8. LG Proprietary `0x50` Protocol (`FUN_00299c26`)
 
-When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose **source-address byte (`packet[0]`) is `0x50`** (instead of standard DDC/CI `0x51`), it invokes **`FUN_00299c26`** (used by LG OnScreen Control & factory tools). With `ddcutil`, `--i2c-source-addr=0x50 --noverify setvcp` only works for **write** subcommands that `ddcutil` treats as writable non-table VCPs (add `--permit-unknown-feature` only for codes absent from MCCS `< 0xE0`, such as `0x68` or `0xD8`). Subcommands that collide with standard **read-only** MCCS codes (`0xB2`, `0xDF`) are rejected by `ddcutil` (`DDCRC_INVALID_OPERATION`) even with `--permit-unknown-feature`, subcommands colliding with **Table** MCCS codes (`0xD2`) silently emit a `0x51` Table Write (`0xE7`) instead of a `0x50` Set VCP (`0x03`), and `ddcutil getvcp` always hardcodes source address `0x51`—so those subcommands and any `0x50` read queries/replies (e.g. `0x40`, `0x42`, odd `0xD1..0xDF`, `0xE3`'s `[0x85, status, 0, 0, 0]`) require raw `/dev/i2c-X` transactions. Key subcommands (`packet[3]`):
+When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose **source-address byte (`packet[0]`) is `0x50`** (instead of standard DDC/CI `0x51`), it invokes **`FUN_00299c26`** (used by LG OnScreen Control & factory tools). With `ddcutil`, `--i2c-source-addr=0x50 --noverify setvcp` only works for **write** subcommands that `ddcutil` treats as writable non-table VCPs (add `--permit-unknown-feature` only for codes absent from MCCS `< 0xE0`, such as `0x68` or `0xD8`). Subcommands that collide with standard **read-only** MCCS codes (`0xB2`, `0xDF`) are rejected by `ddcutil` (`DDCRC_INVALID_OPERATION`) even with `--permit-unknown-feature`, subcommands colliding with **Table** MCCS codes (`0xD2`) silently emit a `0x51` Table Write (`0xE7`) instead of a `0x50` Set VCP (`0x03`), and `ddcutil getvcp` always hardcodes source address `0x51`—so those subcommands and any `0x50` read queries/replies (e.g. `0x40`, `0x42`, odd `0xD1..0xDF`, `0xE3`'s 6-byte wire frame `[0x85, status, 0, 0, 0, 0xBB ^ status]`) require raw `/dev/i2c-X` transactions. Most `0x50` replies are sent via `FUN_0027337a(buf, len, append_chk=1, ch)`, which appends a trailing `0x3E`-seeded XOR checksum byte (`FUN_002732ae`: `0x3E ^ buf[0] ^ ... ^ buf[len-1]`) for `len + 1` bytes on the wire. Key subcommands (`packet[3]`):
 
 | Subcmd | Purpose | Details |
 | :--- | :--- | :--- |
@@ -231,16 +231,16 @@ When the DDC receiver (`FUN_00295f5b`) reads a packet on I2C slave `0x37` whose 
 | `0x16/0x18/0x1A` | Set RGB Gain (`FUN_00299973`) | — |
 | `0x40..0x43` | Audio / Volume / Mute | Read/write |
 | `0x68` | **Set OSD Language** (`0x00..0x12`) | Remapped via 19-entry lookup table at `0x003fb2e0..0x003fb306` in `f_002a5607` -> `FUN_002a5388()` (writes settings `+0x28e`) + `FUN_00294f1d(1)` (persists to NVRAM) |
-| `0xCA` | Query model string | Calls `FUN_002888d1` (`27GL850/GN88A`), sends 10-byte reply |
-| `0xCC` | Status / sync flags | Replies with 2-byte status |
+| `0xCA` | Query model string | Calls `FUN_002888d1` (`27GL850/GN88A`); sends 10 payload bytes (`27GL850/GN`, truncating `88A`) + 1 XOR checksum byte (`FUN_0027337a(..., 10, 1)`, 11 bytes on wire) |
+| `0xCC` | Status / sync flags | Replies with 2 status bytes + 1 XOR checksum byte (`FUN_0027337a(..., 2, 1)`, 3 bytes on wire) |
 | `0xD0..0xDF` | Read/Write Picture Mode NVRAM slots `1..8` | `FUN_00293f59` / `FUN_002939fc` *(note: `0xD2` is a Table VCP and `0xDF` is read-only in MCCS, and odd read subcommands require `0x50` reads—use raw `/dev/i2c-X` rather than `ddcutil`)* |
-| `0xE3` | Read power/lock status | Read query; replies with raw 5-byte frame `[0x85, status, 0, 0, 0]` (requires raw I2C read; live-verified on active DP-1) |
+| `0xE3` | Read power/lock status | Read query; returns 5 payload bytes `[0x85, status, 0, 0, 0]` to `FUN_00295f5b` -> `FUN_0027337a(..., 5, 1)` = **6-byte wire frame** `[0x85, status, 0, 0, 0, 0xBB ^ status]` (requires raw I2C read; live-verified on active DP-1) |
 | `0xE4` | Save calibration / picture state | Dispatches `msg 0x60` (`0xE4`) |
 | `0xE6` | Calibration / OSD state reset | Calls `FUN_00293c68(1)`, dispatches `msg 7`, then `FUN_00293339(1)` *(note: `0xE5` is not handled in `FUN_00299c26`; 3D LUT / 1D Gamma upload uses standard `0x51` VCP `0xE6`/`0xE7`, see §5)* |
 | `0xE7` | Proprietary data transfer | Dispatches `FUN_002996e3(...)` |
 | `0xF0` | **Factory Reset** (`FUN_002991cc`) | Triggers when `SL == 0` (dispatches `msg 0x60`, `0xF0` -> `FUN_002958b8()`) — avoid sending accidentally! |
 | `0xF4` | **Switch Active Input** (**Blocked on stock**) | Calls `FUN_00299470(SL, SH, 0xf4, &buf)` (`0x90`->`0` HDMI-1, `0x91`->`1` HDMI-2, `0xd0`->`2` DP-1 via `FUN_00299079`), queuing `msg 0x60` -> `FUN_002a6f57` -> `FUN_002a8001`. **Returns early on stock `27GL850_GN88A`** because model ID `14` (`0x0e` from `FUN_00287758`) is not in bitmask `0x003dbffe`. *(Note: unlike `27GP850` V3.06 `FUN_002b7c5a`, `27GL850_GN88A` `0x002a5607` does **not** have the stack-overwrite bug.)* |
-| `0xF8` | Read factory SPI flash block | Reads `0x50` bytes from `GD25Q128C` at `0x3fe000 + offset` |
+| `0xF8` | Read factory SPI flash block | Reads `0x50` bytes from `GD25Q128C` at `0x3fe000 + offset` and sends them raw via `FUN_0027337a(..., 0x50, 0)` (no trailing checksum byte) |
 | `0xB2` | Full-white burn-in/test pattern | `SL != 0` sets brightness 100 + white screen for 5s *(requires raw `/dev/i2c-X`; `ddcutil setvcp` rejects `0xB2` as read-only even with `--permit-unknown-feature`)* |
 
 > [!CAUTION]
