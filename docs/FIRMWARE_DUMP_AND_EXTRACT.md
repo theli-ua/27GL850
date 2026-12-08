@@ -39,7 +39,10 @@ sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49 -c "GD25Q128C" --wp-status
 
 Expected detection on this 2022 `27GL850_GN88A` unit:
 - Chip detected: **`GigaDevice GD25Q128C`** (`16384 KiB`, `SPI`).
-- Write protection disabled (`Protection mode: disabled`, `Protection range: start=0x00000000 length=0x00000000`). If hardware protection or any non-zero block-protection range (`BP0..BP3`) is enabled, clear **both** mode and range with `--wp-disable --wp-range=0,0` before attempting any write (`--wp-disable` alone only clears status-register lock mode, not the BP range).
+- Observed live write-protection state:
+  - `Protection range: start=0x00f00000 length=0x00100000 (upper 1/16)`
+  - `Protection mode: hardware` (because `#WP` is hardware-asserted with `SRP0=1`, `flashrom` prints `Unsetting lock bit(s) failed.` during reads/writes; this is harmless when target regions do not overlap `0x00f00000..0x00ffffff`).
+- Confirm the protected range does **not** overlap your target write regions (`0x000000..0x200fff`). On units where software block protection covers the lower firmware range (with `#WP` deasserted), clear both mode and range with `--wp-disable --wp-range=0,0` before attempting any write (`--wp-disable` alone only clears status-register lock mode, not the BP range).
 
 ---
 
@@ -77,7 +80,7 @@ sha256sum first2mb.bin
 > - If an older `flashrom` build rejects `-r` without a filename when `-i region:file` is used, pass `-r /dev/null`.
 
 ### Step 2: Back Up Factory Calibration LUTs & NVRAM (`0x3d0000..0x3fffff`)
-Firmware reverse-engineering confirms that factory calibration LUTs (`0x3d0000..0x3f5fff`), wear-leveled OSD NVRAM (`0x3fa000..0x3fdfff`, `0x3ff000..0x3fffff`), and factory data (`0x3fe000`) live in upper SPI flash just below 4 MiB. Back up these 192 KiB while still in ISP mode, then exit ISP mode cleanly:
+Firmware reverse-engineering and live dual-verified dumps confirm that factory calibration LUTs (`0x3d4000..0x3d4fff` active within `0x3d0000..0x3f5fff`), wear-leveled OSD NVRAM (`0x3fa000..0x3fcfff` and `0x3ff000..0x3fffff`), and factory data (`0x3fe000..0x3fefff`) live in upper SPI flash just below 4 MiB. Back up these 192 KiB while still in ISP mode (take a second read and compare `sha256sum`), then exit ISP mode cleanly:
 
 ```bash
 sudo "$FLASHROM" -p mstarddc_spi:dev=/dev/i2c-8:49,noreset=1 -c "GD25Q128C" \

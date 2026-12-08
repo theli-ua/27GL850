@@ -177,11 +177,16 @@ Crucially:
 > - **With `noreset=1`**, `flashrom` keeps the scaler halted in ISP mode between commands (and `mstarddc_spi` auto-disables reset on any I2C error), allowing independent verification and immediate in-ISP rollback before ever rebooting.
 > - **Why run the 4 KiB canary first:** Dumping only uses 5-byte I2C writes (`default_spi_read`), whereas flashing uses `default_spi_write_256` (`max_data_write = 256`), sending **261-byte** I2C writes (`0x10` + `0x02` + 3-byte addr + 256 data). Testing a single unused erased 4 KiB sector (`0x200000:0x200fff`, safely between the 2 MiB firmware and `0x3d0000` calibration/NVRAM) proves 261-byte page programming and 4 KiB erase work on your GPU HDMI I2C controller *before* erasing `patch0` (`0x011000`).
 
-1. **Enter ISP mode and verify SPI write protection is disabled (`noreset=1` avoids a reset right before writing):**
+1. **Enter ISP mode and verify SPI write protection does not overlap target regions (`noreset=1` avoids a reset right before writing):**
    ```bash
    sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" --wp-status
    ```
-   Confirm **both** `Protection mode: disabled` **and** `Protection range: start=0x00000000 length=0x00000000`. If either hardware WP or a non-zero BP0..BP3 block-protection range is active, clear both with `--wp-disable --wp-range=0,0` (keeping `noreset=1`):
+   On this `27GL850_GN88A` unit, live `--wp-status` reports:
+   - `Protection range: start=0x00f00000 length=0x00100000 (upper 1/16)`
+   - `Protection mode: hardware`
+
+   Because `#WP` is hardware-asserted (`SRP0=1`), `flashrom` prints `Unsetting lock bit(s) failed.` and ignores the fallback unlock failure (`flashrom.c`), then verifies via `can_change_target_regions()` that none of the included `-i` layout regions overlap `0x00f00000..0x00ffffff`. Since `patch0..patch3` (`0x011000..0x1e3fff`) and the canary (`0x200000..0x200fff`) are well below `0x00f00000`, per-region writes proceed normally (and full-chip writes without `-i` are blocked by `flashrom` as an extra safeguard).
+   - **Abort before writing** if `--wp-status` shows a protected range overlapping `0x000000..0x200fff`. If a software-only BP range (`Protection mode: disabled`, non-zero range) overlaps `0x000000..0x200fff`, clear both mode and range with `--wp-disable --wp-range=0,0` (keeping `noreset=1`):
    ```bash
    sudo "$FLASHROM" -p "mstarddc_spi:dev=${I2C_DEV}:49,noreset=1" -c "GD25Q128C" --wp-disable --wp-range=0,0
    ```
